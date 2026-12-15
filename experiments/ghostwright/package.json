@@ -14,7 +14,8 @@
 		"AGENTS.md",
 		"PERFORMANCE.md",
 		"HOST-COMPARISON.md",
-		"LICENSE"
+		"LICENSE",
+		"licenses"
 	],
 	"type": "module",
 	"main": "dist/index.js",
@@ -37,15 +38,16 @@
 		"build": "rm -rf dist && bun build src/index.ts src/async.ts src/pty/protocol.ts --outdir dist --target node --format esm --packages external --sourcemap=external && bunx tsc -p tsconfig.build.json && bun scripts/fix-declarations.ts",
 		"fetch:ghostty": "bun scripts/fetch-ghostty.ts",
 		"build:ghostty-vt": "bun scripts/build-ghostty-vt.ts",
-		"build:host:c": "bun scripts/build-host-c.ts",
 		"build:host:rust": "bun scripts/build-host-rust.ts",
-		"test:hosts": "bun test/host-contract.ts .cache/hosts/pty-host-c && bun test/host-contract.ts .cache/hosts/pty-host-rust",
-		"test:host:rust:full": "GHOSTWRIGHT_CONTRACT_HOST=.cache/hosts/pty-host-rust bun test --preload ./test/preload-host.ts .",
-		"compare:hosts": "bun scripts/compare-hosts.ts",
-		"build:artifacts": "bun run fetch:ghostty && bun run build:ghostty-vt && bun scripts/build-artifacts.ts",
+		"test:host:rust:full": "GHOSTWRIGHT_CONTRACT_HOST=.cache/hosts/pty-host-rust bun test --preload ./test/preload-host.ts ./test ./examples",
+		"build:artifacts": "bun run fetch:ghostty && bun run build:ghostty-vt && bun run build:host:rust && bun scripts/build-terminfo.ts && bun run update:manifest",
 		"verify:artifacts": "bun scripts/verify-artifacts.ts",
 		"test": "bun test",
-		"test:examples": "bun test examples"
+		"test:examples": "bun test examples",
+		"setup": "bun run build:artifacts && bun run verify:artifacts",
+		"test:host": "bun test/host-contract.ts .cache/hosts/pty-host-rust",
+		"update:manifest": "bun scripts/update-manifest.ts",
+		"verify:release": "bun scripts/verify-artifacts.ts --release"
 	},
 	"dependencies": {
 		"effection": "^4.0.2"

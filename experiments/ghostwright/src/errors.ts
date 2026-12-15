@@ -37,6 +37,14 @@ export class ReservedEnvironmentError extends errorType(
 export class LaunchError extends errorType('LaunchError', 'GW_LAUNCH') {}
 /** Error for protocol violations. */
 export class ProtocolError extends errorType('ProtocolError', 'GW_PROTOCOL') {}
+/** A cancelled or closed write with a known PTY-accepted prefix. */
+export class WriteInterruptedError extends GhostwrightError {
+	readonly bytesWritten: number;
+	constructor(bytesWritten: number, message = 'PTY write interrupted', options?: ErrorOptions) {
+		super({ code: 'GW_WRITE_INTERRUPTED', message, ...options });
+		this.bytesWritten = bytesWritten;
+	}
+}
 /** Error when host command exceeds timeout. */
 export class HostCommandTimeoutError extends errorType(
 	'HostCommandTimeoutError',

@@ -6,8 +6,8 @@
 	},
 	"zigVersion": "0.15.2",
 	"buildFlags": ["-Demit-lib-vt", "-Dtarget=wasm32-freestanding", "ReleaseSmall"],
-	"ptyHostImplementation": "c",
-	"ptyHostBuildFlags": ["clang-or-musl-gcc", "-std=c17", "-O2", "linux:-static"],
+	"ptyHostImplementation": "rust",
+	"ptyHostBuildFlags": ["cargo", "--release", "--locked", "linux:musl"],
 	"targets": ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"],
 	"protocolVersion": 1,
 	"bindingVersion": 2,
@@ -31,7 +31,7 @@
 		{
 			"component": "libghostty-vt",
 			"license": "MIT",
-			"notice": "Ghostty source pin recorded above"
+			"notice": "licenses/ghostty.txt"
 		}
 	],
 	"requiredWasmExports": [
@@ -122,24 +122,30 @@
 	},
 	"artifacts": {
 		"artifacts/ghostty-vt.wasm": {
-			"sha256": "9cc284061558b47237e478107dbbe8eabd1f6139038f61b1e403bb97e74ced1f"
+			"sha256": "c5064a115da5a4e72f1c589adb74e4e2588b0b3c5a6d0409445b8d179b2b8fbb"
 		},
 		"artifacts/pty-host-darwin-arm64": {
-			"sha256": "947dc314df01a11eb47a507288f8216f8cef149c27c09587a41db6e44242ea6a"
+			"sha256": "e21760cf4e2a161ff69e50f95c527879a9d30a1bd54f4ff5dc4d60c440151e04"
 		},
 		"artifacts/pty-host-darwin-x64": {
-			"sha256": "2e997b0cee77b9f61a5694c783e18de3cd6e36bcec2e794db43c2a4a269942b4"
+			"sha256": "ec599cf2e8fd258cff56895a416d2c55bcb99cef223727698bff99fa24c77b03"
 		},
 		"artifacts/pty-host-linux-arm64": {
-			"sha256": "d3a9fee7159eb298449b61d8c1842f80add5003e17b9924045c582393e9f49c7"
+			"sha256": "72a3ad0a0affa855fc0d64157052147675fba0e959b30c010809d4ed18da304a"
 		},
 		"artifacts/pty-host-linux-x64": {
-			"sha256": "554b5e74a24e698582c61e9c16ccd82421cd68f8857dd4422912391b610cf937"
+			"sha256": "65824de5293d6bc7dc9adc6d9c8d80f1c2b5e3ac081582c2e7dbfff14656c500"
 		},
 		"artifacts/terminfo/67/ghostty": {
 			"sha256": "8ac69a6a57378edd05bcca8769ff49ce3d01e9496ff134781af5b9ee1d934b7b"
 		},
 		"artifacts/terminfo/78/xterm-ghostty": {
+			"sha256": "8ac69a6a57378edd05bcca8769ff49ce3d01e9496ff134781af5b9ee1d934b7b"
+		},
+		"artifacts/terminfo/g/ghostty": {
+			"sha256": "8ac69a6a57378edd05bcca8769ff49ce3d01e9496ff134781af5b9ee1d934b7b"
+		},
+		"artifacts/terminfo/x/xterm-ghostty": {
 			"sha256": "8ac69a6a57378edd05bcca8769ff49ce3d01e9496ff134781af5b9ee1d934b7b"
 		}
 	}
