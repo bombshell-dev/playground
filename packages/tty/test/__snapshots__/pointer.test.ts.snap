@@ -1,0 +1,23 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`hovering highlights a box in cyan and clicking turns it green > hover right 1`] = `
+"25×6  cursor=hidden  pointer=text
+
+0 │ ┌──────────┐ ┌──────────┐
+1 │ │   Left   │ │  Right   │
+2 │ └──────────┘ └──────────┘
+3 │
+4 │ Hovered: Right
+5 │ Clicked: None
+
+0:0-11 fg=#8787af
+0:13-24 fg=#00d7ff
+1:0 fg=#8787af
+1:4-7 fg=#8787af
+1:11 fg=#8787af
+1:13 fg=#00d7ff
+1:16-20 fg=#00d7ff
+1:24 fg=#00d7ff
+2:0-11 fg=#8787af
+2:13-24 fg=#00d7ff"
+`;

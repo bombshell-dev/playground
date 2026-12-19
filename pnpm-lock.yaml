@@ -213,6 +213,27 @@ importers:
         specifier: ^4.1.9
         version: 4.1.9(@types/node@22.20.1)(vite@8.1.0(@types/node@22.20.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.0))
 
+  packages/tty:
+    devDependencies:
+      '@bomb.sh/tty':
+        specifier: 0.13.0
+        version: 0.13.0
+      '@playground/recordings':
+        specifier: workspace:*
+        version: link:../recordings
+      '@types/node':
+        specifier: ^22.20.0
+        version: 22.20.1
+      ghostwright:
+        specifier: workspace:*
+        version: link:../../experiments/ghostwright
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.1.9
+        version: 4.1.9(@types/node@22.20.1)(vite@8.1.0(@types/node@22.20.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)(yaml@2.9.0))
+
   vendor/ui:
     dependencies:
       '@bomb.sh/tty':

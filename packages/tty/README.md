@@ -1,0 +1,153 @@
+# Testing @bomb.sh/tty with Ghostwright
+
+TTY turns rendering directives into terminal bytes and parses the bytes
+sent back by the terminal. These examples run in process with no Clack UI
+dependency. See [setup](#setup) to run them or [replay a CI run](#replay-a-ci-run).
+
+![The test hovers Left, moves to Right and clicks it. The right border changes from cyan to green.](pointer.gif)
+
+## Start with one frame
+
+[Draw a box](test/renderer.test.ts) and write the bytes to `appIO.output`.
+Check the picture and all four edge colors at the expected coordinates.
+Using a fixed rectangle here catches a box that moved or changed size.
+
+## Review a whole frame
+
+The [pointer test](test/pointer.test.ts) hovers the right box, waits for
+the status line to change, then saves that frame with Vitest.
+
+```ts
+await mouse.hover(element(demo.frame, 'right'));
+expect(await screen.findByText('Hovered: Right')).toBeVisible();
+expect(screen).toMatchScreenSnapshot('hover right');
+```
+
+In the [baseline](test/__snapshots__/pointer.test.ts.snap), the two boxes
+stay side by side. The line `0:13-24 fg=#00d7ff` records the cyan top edge
+of the right box. Changing the color changes that line even when every
+border character stays the same. To review an intentional update, run
+`pnpm --filter @ghostwright/tty exec vitest run test/pointer.test.ts -u` and
+inspect the snapshot diff.
+
+## Follow input in the other direction
+
+[Send a key, a click and a wheel gesture](test/input.test.ts). Ghostwright
+encodes each action using the terminal's active modes. TTY reads the bytes
+with `input.scan()`. Try the same click before and after enabling mouse
+tracking to see when the terminal starts reporting it.
+
+## Hover a single link
+
+The [first cursor test](test/cursors.test.ts) defines the entire view in
+three directives. Ghostwright sends mouse input to the [render loop](src/render-loop.ts)
+and captures the bytes TTY writes back.
+
+```ts
+await using terminal = await createTerminal();
+const { appIO, mouse, screen, waitFor } = terminal;
+const tty = await createTerm({ width: appIO.output.columns, height: appIO.output.rows });
+tty.update([{ type: 'capability', key: 'pointer-shape', value: true }]);
+
+const instructions = [open('link', { cursor: 'pointer' }), text('Click me'), close()];
+terminal.run(() => renderLoop({ tty, appIO, instructions }));
+await screen.findByText('Click me');
+expect(screen.current().pointer.shape).not.toBe('pointer');
+
+await mouse.hover(textLocator('Click me'));
+await waitFor(() => expect(screen.current().pointer.shape).toBe('pointer'));
+```
+
+The loop takes ordinary Node streams. It enables mouse tracking, draws the
+instructions and redraws them for each pointer update. On `q` or EOF it
+restores the default pointer and turns off mouse tracking.
+
+The text stays the same on hover. TTY requests a new mouse pointer with
+an OSC 22 command. Ghostty decodes it, so you can assert the resulting shape
+even when no cell changes. Check raw bytes when the question is whether TTY
+sent a duplicate command or suppressed one entirely.
+
+## Drive a small TUI
+
+The [pointer demo](src/pointer.ts) displays the last box clicked and the
+box under the mouse. TTY's `pointerenter`, `pointerleave` and `pointerclick`
+events update the two labels.
+
+The [pointer tests](test/pointer.test.ts) use Ghostwright to move the mouse
+and read the labels on the screen. They also check that the top border
+turns cyan on hover and green on click.
+
+```ts
+await using terminal = await createTerminal();
+const { appIO, mouse, screen } = terminal;
+const demo = await createPointerDemo(appIO);
+terminal.run(demo.run);
+await screen.findByText('Hovered: None');
+
+await mouse.hover(element(demo.frame, 'right'));
+expect(await screen.findByText('Hovered: Right')).toBeVisible();
+```
+
+The [element helper](test/element.ts) turns a box's measured bounds into a
+fixed region. Look it up again after layout changes. To check the boundary
+itself, hover columns 11, 12 and 13 directly. The pointer should cross the
+right edge of **Left**, the gap, then the left edge of **Right**.
+
+![The highlight disappears in the one-cell gap between Left and Right](boundary.gif)
+
+What happens when a boundary falls halfway through a cell? The
+[two-panel test](test/renderer.test.ts) splits 41 columns evenly. TTY uses
+the center of each cell, so the left panel gets 20 columns and the right
+panel gets 21.
+
+## Try different terminal profiles
+
+The [cursor demo](src/cursors.ts) gets pointer shape support from the
+terminal profile. The [remaining cursor tests](test/cursors.test.ts) follow
+the pointer across a link, a field and plain text. They also check that
+clicking the link still changes its label to **Opened** when the terminal
+lacks pointer shape support.
+
+## Setup
+
+Follow the [Ghostwright build prerequisites](../../experiments/ghostwright/CONTRIBUTING.md#build-from-source).
+From the Playground root, run
+
+```sh
+pnpm install --frozen-lockfile
+(cd experiments/ghostwright && bun run setup && pnpm build)
+pnpm test:tty
+```
+
+The last command typechecks the demo and tests, then runs Vitest.
+
+## Replay a CI run
+
+When a recorded test fails on a same-repository PR, Ghostwright posts the
+test name and its GIF in one PR comment. When the tests pass again, the
+same comment shows the passing commit and keeps the last failure GIF
+under the commit that failed. A first green run stays quiet. Forks keep
+their recordings in Actions.
+
+The [workflow](../../.github/workflows/ghostwright.yml) stores failed demo GIFs
+under `refs/ghostwright/recordings`. Normal clones and fetches skip this custom
+Git ref. Each comment links to the recording by commit SHA, so the images
+remain public after the Actions artifact expires. Use fictional data in
+recorded tests.
+
+Open the **Ghostwright** run in GitHub Actions and choose **Download GIFs
+and asciicasts** in the summary. The `ghostwright-recordings` artifact
+is available for 14 days. Open `tty/pointer.gif` to see a click or
+`tty/boundary.gif` to watch the highlight disappear in the one-cell gap.
+Each GIF has a matching `.cast` you can play with asciinema.
+
+The [recorder](../recordings/record.ts) saves distinct, nonblank frames
+from the alternate screen as the test runs. If an assertion fails after
+the first draw, the replay shows the frames captured up to that point.
+Playback gives each redraw time on screen without adding sleeps to the test.
+The recordings show terminal cells. The [cursor tests](test/cursors.test.ts)
+check the invisible pointer commands separately.
+
+To record locally, install [agg](https://github.com/asciinema/agg) and run
+`pnpm record:tty` from the Playground root. Look in
+`packages/tty/.ghostwright/recordings/` for the GIFs and casts.

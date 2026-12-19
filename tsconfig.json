@@ -10,6 +10,7 @@
 		"packages/hello-world",
 		"packages/pizza",
 		"packages/pizza-preact",
-		"packages/recordings"
+		"packages/recordings",
+		"packages/tty"
 	]
 }
