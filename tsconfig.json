@@ -4,5 +4,5 @@
 		"types": ["node"],
 		"lib": ["ESNext"]
 	},
-	"exclude": ["experiments/ghostwright"]
+	"exclude": ["experiments/ghostwright", "packages/recordings"]
 }
