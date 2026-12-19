@@ -24,7 +24,7 @@
 		"playground": "NODE_NO_WARNINGS=1 node --experimental-transform-types ./scripts/playground.ts",
 		"format": "bsh format",
 		"format:check": "bsh format --check",
-		"lint": "bsh lint .",
+		"lint": "pnpm --filter ghostwright typecheck && bsh lint .",
 		"test": "bsh test --exclude 'experiments/ghostwright/**'"
 	},
 	"devDependencies": {

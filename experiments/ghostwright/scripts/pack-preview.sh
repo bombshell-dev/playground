@@ -8,6 +8,9 @@ archive=$(npm pack --ignore-scripts --silent --pack-destination "$work")
 mv "$work/$archive" "$work/ghostwright.tgz"
 cp examples/first-test.mjs test/runtime-smoke.mjs "$work/"
 (
+  # Keep the workspace's Node version when mise loses the project context in /tmp.
+  node_path=$(node -p 'process.execPath')
+  export PATH="${node_path%/*}:$PATH"
   cd "$work"
   echo '{"private":true}' > package.json
   npm install --ignore-scripts --no-audit --no-fund --save-dev ./ghostwright.tgz
