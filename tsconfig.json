@@ -8,6 +8,8 @@
 		"experiments/ghostwright",
 		"packages/clack-tty",
 		"packages/hello-world",
+		"packages/pizza",
+		"packages/pizza-preact",
 		"packages/recordings"
 	]
 }
