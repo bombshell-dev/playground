@@ -12,6 +12,8 @@ on:
       - 'experiments/ghostwright/**'
       - 'packages/clack-tty/**'
       - 'packages/hello-world/**'
+      - 'packages/pizza/**'
+      - 'packages/pizza-preact/**'
       - 'packages/recordings/**'
       - '.github/workflows/ghostwright.yml'
       - 'pnpm-lock.yaml'
@@ -23,7 +25,7 @@ permissions:
 
 env:
   # Each entry names a package directory and a demoRecording() output.
-  RECORDINGS: ''
+  RECORDINGS: 'pizza/pizza pizza-preact/pizza pizza-preact/counter-1 pizza-preact/counter-2'
 
 jobs:
   macos-hosts:

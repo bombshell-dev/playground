@@ -1,0 +1,27 @@
+{
+	"name": "@ghostwright/pizza-preact",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Pizza delivery form example using Preact",
+	"license": "MIT",
+	"type": "module",
+	"scripts": {
+		"start": "tsx src/index.tsx",
+		"test": "vitest run",
+		"typecheck": "tsc -p tsconfig.json"
+	},
+	"dependencies": {
+		"@clack/ui": "catalog:ghostwright",
+		"@ghostwright/clack-tty": "workspace:*",
+		"@ghostwright/pizza": "workspace:*",
+		"preact": "11.0.1"
+	},
+	"devDependencies": {
+		"@playground/recordings": "workspace:*",
+		"@types/node": "^22.20.0",
+		"ghostwright": "workspace:*",
+		"tsx": "^4.19.0",
+		"typescript": "^5.9.3",
+		"vitest": "^4.1.9"
+	}
+}
