@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { run } from 'effection';
-import { expectTerminal, withTerminal } from '../../src/index.ts';
+import { withTerminal } from 'ghostwright/effection';
 
 const cli = {
 	command: '/bin/sh',
@@ -15,12 +15,12 @@ const cli = {
 test('Effection API drives a portable interactive shell CLI', async () => {
 	await run(function* () {
 		return yield* withTerminal(cli, function* (terminal) {
-			yield* expectTerminal(terminal.getByText('What is your name?')).toBePresent();
+			yield* terminal.screen.findByText('What is your name?');
 
 			yield* terminal.keyboard.type('Grace');
 			yield* terminal.keyboard.press('Enter');
 
-			yield* expectTerminal(terminal.getByText('Hello, Grace!')).toBeStable();
+			yield* terminal.screen.findByText('Hello, Grace!', { settleMs: 100 });
 
 			const status = yield* terminal.process.waitForExit();
 			expect(status.exitCode).toBe(0);

@@ -1,6 +1,6 @@
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve } from 'node:path';
-import { expectTerminal, withTerminalAsync } from '../src/index.ts';
+import { withTerminal } from '../src/index.ts';
 import { usePtyHostForTesting } from '../src/profile.ts';
 import { SidecarClient } from '../src/pty/client.ts';
 import { GhostwrightError } from '../src/errors.ts';
@@ -10,14 +10,14 @@ export async function runHostContract(hostPath: string): Promise<void> {
 	const absolute = resolve(hostPath),
 		restore = usePtyHostForTesting(absolute);
 	try {
-		await withTerminalAsync(
+		await withTerminal(
 			{
 				command: '/bin/sh',
 				args: ['-c', `test -t 0 && test -t 1 && test -t 2 && printf 'TTY READY'`],
 				trace: 'off',
 			},
 			async (terminal) => {
-				await expectTerminal(terminal.getByText('TTY READY')).toBePresent();
+				await terminal.screen.findByText('TTY READY');
 				const status = await terminal.process.waitForExit();
 				if (status.exitCode !== 0 || !status.ptyEof)
 					throw new GhostwrightError({
@@ -27,7 +27,7 @@ export async function runHostContract(hostPath: string): Promise<void> {
 			},
 		);
 
-		await withTerminalAsync(
+		await withTerminal(
 			{
 				command: '/bin/sh',
 				args: ['-c', `trap 'stty size; exit' WINCH; printf READY; while :; do sleep 1; done`],
@@ -35,13 +35,13 @@ export async function runHostContract(hostPath: string): Promise<void> {
 				trace: 'off',
 			},
 			async (terminal) => {
-				await expectTerminal(terminal.getByText('READY')).toBePresent();
+				await terminal.screen.findByText('READY');
 				await terminal.resize({ columns: 43, rows: 12 });
-				await expectTerminal(terminal.getByText('12 43')).toBePresent();
+				await terminal.screen.findByText('12 43');
 			},
 		);
 
-		await withTerminalAsync(
+		await withTerminal(
 			{
 				command: '/bin/sh',
 				args: [
@@ -52,9 +52,9 @@ export async function runHostContract(hostPath: string): Promise<void> {
 				trace: 'off',
 			},
 			async (terminal) => {
-				await expectTerminal(terminal.getByText('SIGNAL_READY')).toBePresent();
+				await terminal.screen.findByText('SIGNAL_READY');
 				await terminal.keyboard.press({ key: 'c', control: true });
-				await expectTerminal(terminal.getByText('INTERRUPTED')).toBePresent();
+				await terminal.screen.findByText('INTERRUPTED');
 				if ((await terminal.process.waitForExit()).exitCode !== 0)
 					throw new GhostwrightError({
 						code: 'GW_CONTRACT_SIGNAL',
@@ -63,7 +63,7 @@ export async function runHostContract(hostPath: string): Promise<void> {
 			},
 		);
 
-		await withTerminalAsync(
+		await withTerminal(
 			{
 				command: process.execPath,
 				args: [
@@ -73,9 +73,9 @@ export async function runHostContract(hostPath: string): Promise<void> {
 				trace: 'off',
 			},
 			async (terminal) => {
-				await expectTerminal(terminal.getByText('RAW READY')).toBePresent();
+				await terminal.screen.findByText('RAW READY');
 				await terminal.keyboard.press({ key: 'c', control: true });
-				await expectTerminal(terminal.getByText('RAW:03')).toBePresent();
+				await terminal.screen.findByText('RAW:03');
 				if ((await terminal.process.waitForExit()).exitCode !== 0)
 					throw new GhostwrightError({
 						code: 'GW_CONTRACT_RAW',
@@ -85,7 +85,7 @@ export async function runHostContract(hostPath: string): Promise<void> {
 		);
 
 		const started = performance.now();
-		await withTerminalAsync(
+		await withTerminal(
 			{
 				command: '/bin/sh',
 				args: ['-c', `node -e 'setInterval(()=>{}, 1000)' & printf FINAL; exit 0`],
@@ -93,7 +93,7 @@ export async function runHostContract(hostPath: string): Promise<void> {
 				trace: 'off',
 			},
 			async (terminal) => {
-				await expectTerminal(terminal.getByText('FINAL')).toBePresent();
+				await terminal.screen.findByText('FINAL');
 				const status = await terminal.process.waitForExit({ timeoutMs: 1_000 });
 				if (status.exitCode !== 0 || !status.ptyEof)
 					throw new GhostwrightError({
@@ -137,6 +137,5 @@ if (import.meta.main) {
 			message: 'usage: bun test/host-contract.ts <pty-host-path>',
 		});
 	await runHostContract(contractPath);
-	// oxlint-disable-next-line no-console -- test script
-	console.log(`host contract passed: ${contractPath}`);
+	console.info(`host contract passed: ${contractPath}`);
 }

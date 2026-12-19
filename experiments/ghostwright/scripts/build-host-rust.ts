@@ -1,8 +1,9 @@
+import { fileURLToPath } from 'node:url';
 import { $ } from 'bun';
 import { UnsupportedPlatformError } from '../src/errors.ts';
 import { copyFile, mkdir, chmod } from 'node:fs/promises';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const crate = `${root}/native/pty-host-rust`;
 const targets: Record<string, string> = {
 	'aarch64-apple-darwin': 'darwin-arm64',

@@ -44,5 +44,15 @@
 			"version": "22.14.0",
 			"onFail": "error"
 		}
+	},
+	"knip": {
+		"workspaces": {
+			"experiments/ghostwright": {
+				"entry": [
+					"src/index.ts",
+					"type-tests/*.ts"
+				]
+			}
+		}
 	}
 }

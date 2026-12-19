@@ -1,4 +1,6 @@
-import type { Operation } from 'effection';
+import type { KeyboardMiddleware } from './operations.ts';
+import type { pointerShapes } from './terminal/pointer.ts';
+import type { BackendIdentity, CreateBackend } from './backend.ts';
 
 export interface Viewport {
 	columns: number;
@@ -27,21 +29,92 @@ export interface TraceOptions {
 	directory?: string;
 	redactArgumentIndexes?: readonly number[];
 }
+export interface RegisteredOscMessage {
+	number: number;
+	namespace: string;
+	parameters: readonly string[];
+	payload: Uint8Array;
+	terminator: 'ST' | 'BEL';
+}
+
+/** A framework-neutral ordered OSC extension registration. */
+export interface OscRegistration<TCommit = unknown> {
+	number: number;
+	namespace: string;
+	/** Maximum bytes retained for an incomplete registered sequence. */
+	maxBufferedBytes: number;
+	decode(message: RegisteredOscMessage): TCommit;
+}
+
+export interface ExtensionCommit<T> {
+	protocolFrame: number;
+	value: T;
+}
+
+/** Resolved cell, even when the application hasn't enabled mouse reporting. */
+export type PointerInteraction = Point &
+	PointerModifiers &
+	({ kind: 'move' | 'down' | 'up' } | { kind: 'wheel'; deltaRows: number; deltaColumns: number });
+
+/** Actions are observed at dispatch, before resulting output; they are not delivery receipts. */
+export type TerminalInteraction =
+	| { kind: 'press'; key: KeyName | KeyPress }
+	| { kind: 'type' | 'paste'; text: string }
+	| { kind: 'resize'; columns: number; rows: number }
+	| PointerInteraction
+	| { kind: 'write'; bytes: number; base64?: string; redacted: boolean };
+
+export interface TerminalExtensionContext {
+	readonly backend: BackendIdentity;
+	current(): ScreenSnapshot;
+	/** A private copy of each byte segment sent to the emulator, before any resulting frame. */
+	onOutput(listener: (bytes: Uint8Array) => void): () => void;
+	onFrame(listener: (screen: ScreenSnapshot) => void): () => void;
+	onAction(listener: (action: TerminalInteraction) => void): () => void;
+}
+
+/** Optional protocol decoding and session-local observation with awaited cleanup. */
+export interface TerminalExtensionDefinition<T = unknown> {
+	readonly id: string;
+	readonly osc?: OscRegistration<ExtensionCommit<T>>;
+	/** Install synchronously before app output. Return cleanup awaited on close or failed setup. */
+	setup?(context: TerminalExtensionContext): void | (() => void | Promise<void>);
+}
+
 export interface TerminalLaunchOptions {
+	/** Keyboard operation middleware, outermost first. */
+	readonly keyboardMiddleware?: readonly KeyboardMiddleware[];
+	/** Fresh scoped emulator; defaults to createGhosttyBackend. */
+	backend?: CreateBackend;
+	/** Executable to launch directly. Supply a shell explicitly for shell syntax. */
 	command: string;
 	args?: readonly string[];
 	cwd?: string;
 	env?: Readonly<Record<string, string>>;
 	viewport?: Viewport;
 	commandTimeoutMs?: number;
+	/** Default deadline for finders and waitFor, in milliseconds (default 4,000). */
 	assertionTimeoutMs?: number;
-	settleMs?: number;
 	cleanup?: CleanupOptions;
 	history?: HistoryOptions;
 	graphics?: GraphicsOptions;
 	trace?: TracePolicy | TraceOptions;
 	name?: string;
+	/** Install session observers or OSC description decoders. */
+	extensions?: readonly TerminalExtensionDefinition[];
 }
+/** Options shared by terminals that connect directly to an application's streams. */
+export type TerminalOptions = Pick<
+	TerminalLaunchOptions,
+	| 'viewport'
+	| 'backend'
+	| 'assertionTimeoutMs'
+	| 'history'
+	| 'graphics'
+	| 'extensions'
+	| 'keyboardMiddleware'
+>;
+/** Zero-based terminal coordinates measured in cells. */
 export interface Point {
 	column: number;
 	row: number;
@@ -54,9 +127,17 @@ export interface ActionReceipt {
 	actionSequence: number;
 	screenSequenceBefore: number;
 	acknowledgedAt: number;
-	deliveredToChild: boolean;
+	/** Bytes accepted by the terminal connection. This does not prove application processing. */
 	bytesWritten: number;
 }
+/**
+ * Default assertion timeout.
+ *
+ * Deliberately below the 5000 ms default of Bun, Jest, and Vitest: if the two
+ * are equal the runner's timeout wins the race and reports a bare "timed out"
+ * instead of Ghostwright's screen diagnostic.
+ */
+export const DEFAULT_ASSERTION_TIMEOUT_MS = 4000;
 export type KeyName =
 	| 'Enter'
 	| 'Tab'
@@ -72,7 +153,8 @@ export type KeyName =
 	| 'PageUp'
 	| 'PageDown'
 	| `F${number}`
-	| string;
+	// Preserve completions for named keys while accepting characters and chords.
+	| (string & Record<never, never>);
 export interface KeyPress {
 	key: KeyName;
 	shift?: boolean;
@@ -83,33 +165,50 @@ export interface KeyPress {
 export interface TraceableInputOptions {
 	trace?: 'record' | 'redact';
 }
-export interface MouseOptions {
-	button?: 'left' | 'middle' | 'right' | number;
+export interface PointerModifiers {
 	shift?: boolean;
 	control?: boolean;
 	alt?: boolean;
+	/** Display-only Command/Super hover, available with mouse reporting off. */
 	super?: boolean;
 }
-export interface WheelOptions extends Point {
-	deltaRows: number;
-	deltaColumns?: number;
+export interface MouseOptions extends Omit<PointerModifiers, 'super'> {
+	button?: 'left' | 'middle' | 'right' | number;
 }
-export interface AssertionOptions {
+export type HoverOptions = PointerModifiers;
+export interface ExitOptions {
 	timeoutMs?: number;
 }
-export interface StableAssertionOptions extends AssertionOptions {
-	settleMs?: number;
-}
-export interface TransientAssertionOptions extends AssertionOptions {
-	since?: ActionReceipt | number;
-}
 export interface TextLocatorOptions {
+	/** Restrict the search to this terminal rectangle. */
+	within?: Rect;
+	/** Match the whole physical row or search rectangle after trimming right padding. */
 	exact?: boolean;
+	/**
+	 * Only match text whose cells all satisfy this style. Useful for
+	 * disambiguating the same string rendered in different states, such as a
+	 * focused versus unfocused label.
+	 */
+	style?: StyleQuery;
 }
-export interface LocatorMatch {
-	text: string;
-	range: Rect;
-	rowText: string;
+/**
+ * A colour to match against. Accepts the structured {@link TerminalColor} form
+ * or the shorthands `'#rrggbb'`, `'rgb(r,g,b)'`, `'default'`, and `'palette:N'`.
+ */
+export type ColorQuery = TerminalColor | string;
+/** A partial {@link CellStyle} to match against. Omitted fields are ignored. */
+export interface StyleQuery {
+	bold?: boolean;
+	italic?: boolean;
+	faint?: boolean;
+	blink?: boolean;
+	inverse?: boolean;
+	invisible?: boolean;
+	strikethrough?: boolean;
+	overline?: boolean;
+	underline?: number;
+	foreground?: ColorQuery;
+	background?: ColorQuery;
 }
 export interface ProcessStatus {
 	state: 'starting' | 'running' | 'exited' | 'closed' | 'failed';
@@ -151,6 +250,11 @@ export interface ScreenLine {
 	cells: readonly ScreenCell[];
 	wrapped: boolean;
 	text: string;
+}
+export type PointerShape = (typeof pointerShapes)[number];
+export interface PointerSnapshot {
+	/** Current terminal mouse shape. Ghostty starts at 'text' before any OSC 22 request. */
+	readonly shape: PointerShape;
 }
 export interface CursorSnapshot extends Point {
 	visible: boolean;
@@ -200,15 +304,19 @@ export interface KittyGraphicsSnapshot {
 	storageLimitBytes: number;
 	placements: readonly KittyPlacementSnapshot[];
 }
-export interface ScreenSnapshot {
+export interface ScreenSnapshot extends BackendScreen {
 	sequence: number;
 	timestamp: number;
 	lastVisualChangeAt: number;
+}
+/** Terminal state before the owning session or replay assigns revision timing. */
+export interface BackendScreen {
 	viewport: Required<Viewport>;
 	activeBuffer: 'primary' | 'alternate';
 	/** Renderer-ready Kitty state for the active screen only. */
 	graphics: KittyGraphicsSnapshot;
 	cursor: CursorSnapshot;
+	pointer: PointerSnapshot;
 	lines: readonly ScreenLine[];
 	modes: TerminalModes;
 	title: string;
@@ -283,6 +391,8 @@ export interface CellChange {
 export interface ScreenReader {
 	current(): ScreenSnapshot;
 	getCell(point: Point): ScreenCell;
+	/** Every cell inside `rect`, row-major, for style and border inspection. */
+	getCells(rect: Rect): readonly ScreenCell[];
 	getText(rect?: Rect): string;
 	changedCells(since: ScreenSnapshot | number): readonly CellChange[];
 	rawOutput(): Uint8Array;
@@ -290,144 +400,33 @@ export interface ScreenReader {
 	revisions(query: RevisionRangeQuery): readonly ScreenRevision[];
 	/** Cache-only image lookup; it never dereferences a live WASM graphics handle. */
 	getKittyImage(id: number): KittyImageSnapshot | undefined;
-	scrollback(): readonly ScreenLine[];
 	clipboard(): string;
 }
 export interface AsyncRevisionObserver {
 	collect(options: RevisionCollectionOptions): Promise<RevisionCollection>;
 }
-export interface OperationRevisionObserver {
-	collect(options: RevisionCollectionOptions): Operation<RevisionCollection>;
-}
 export interface AsyncHistoryReader {
 	read(query?: HistoryQuery): Promise<HistoryRange>;
 	findText(text: string, options?: HistorySearchOptions): Promise<readonly HistoryMatch[]>;
-}
-export interface OperationHistoryReader {
-	read(query?: HistoryQuery): Operation<HistoryRange>;
-	findText(text: string, options?: HistorySearchOptions): Operation<readonly HistoryMatch[]>;
 }
 export interface AsyncGraphicsReader {
 	inspectImage(id: number): Promise<KittyImageSnapshot | undefined>;
 	copyImageData(id: number): Promise<Uint8Array | undefined>;
 }
-export interface OperationGraphicsReader {
-	inspectImage(id: number): Operation<KittyImageSnapshot | undefined>;
-	copyImageData(id: number): Operation<Uint8Array | undefined>;
-}
 
-export interface AsyncLocator {
-	nth(index: number): AsyncLocator;
-	region(rect: Rect): AsyncLocator;
-	matches(): readonly LocatorMatch[];
-	click(options?: MouseOptions): Promise<ActionReceipt>;
+export interface AsyncKeyboard {
+	/** Send one key or chord, such as 'Enter', 'Shift+Tab', or 'Ctrl+c'. */
+	press(key: KeyName | KeyPress): Promise<ActionReceipt>;
+	/** Type characters using the current terminal keyboard modes. */
+	type(text: string, options?: TraceableInputOptions): Promise<ActionReceipt>;
+	/** Paste a block of text, honoring bracketed paste when enabled. */
+	paste(text: string, options?: TraceableInputOptions): Promise<ActionReceipt>;
+	focus(state: 'in' | 'out'): Promise<ActionReceipt>;
+	/** Send raw bytes without key or paste encoding. */
+	write(data: Uint8Array): Promise<ActionReceipt>;
 }
-export interface OperationLocator {
-	nth(index: number): OperationLocator;
-	region(rect: Rect): OperationLocator;
-	matches(): readonly LocatorMatch[];
-	click(options?: MouseOptions): Operation<ActionReceipt>;
-}
-export interface AsyncRegion {
-	getByText(text: string, options?: TextLocatorOptions): AsyncLocator;
-	snapshot(): ScreenSnapshot;
-}
-export interface OperationRegion {
-	getByText(text: string, options?: TextLocatorOptions): OperationLocator;
-	snapshot(): ScreenSnapshot;
-}
-export interface AsyncTerminal {
-	readonly keyboard: {
-		press(key: KeyName | KeyPress): Promise<ActionReceipt>;
-		type(text: string, options?: TraceableInputOptions): Promise<ActionReceipt>;
-		paste(text: string, options?: TraceableInputOptions): Promise<ActionReceipt>;
-		focus(state: 'in' | 'out'): Promise<ActionReceipt>;
-		write(data: Uint8Array): Promise<ActionReceipt>;
-	};
-	readonly mouse: {
-		move(point: Point, options?: MouseOptions): Promise<ActionReceipt>;
-		down(point: Point, options?: MouseOptions): Promise<ActionReceipt>;
-		up(point: Point, options?: MouseOptions): Promise<ActionReceipt>;
-		click(point: Point, options?: MouseOptions): Promise<ActionReceipt>;
-		doubleClick(point: Point, options?: MouseOptions): Promise<ActionReceipt>;
-		drag(start: Point, end: Point, options?: MouseOptions): Promise<ActionReceipt>;
-		wheel(options: WheelOptions): Promise<ActionReceipt>;
-	};
-	readonly process: {
-		status(): ProcessStatus;
-		signal(signal: string, target?: 'child' | 'process-group'): Promise<ActionReceipt>;
-		waitForExit(options?: AssertionOptions): Promise<ProcessStatus>;
-	};
-	readonly screen: ScreenReader;
-	readonly revisions: AsyncRevisionObserver;
-	readonly history: AsyncHistoryReader;
-	readonly graphics: AsyncGraphicsReader;
-	getByText(text: string, options?: TextLocatorOptions): AsyncLocator;
-	region(rect: Rect): AsyncRegion;
-	resize(viewport: Viewport): Promise<ActionReceipt>;
-	close(): Promise<ActionReceipt>;
-}
-export interface OperationTerminal {
-	readonly keyboard: {
-		press(key: KeyName | KeyPress): Operation<ActionReceipt>;
-		type(text: string, options?: TraceableInputOptions): Operation<ActionReceipt>;
-		paste(text: string, options?: TraceableInputOptions): Operation<ActionReceipt>;
-		focus(state: 'in' | 'out'): Operation<ActionReceipt>;
-		write(data: Uint8Array): Operation<ActionReceipt>;
-	};
-	readonly mouse: {
-		move(point: Point, options?: MouseOptions): Operation<ActionReceipt>;
-		down(point: Point, options?: MouseOptions): Operation<ActionReceipt>;
-		up(point: Point, options?: MouseOptions): Operation<ActionReceipt>;
-		click(point: Point, options?: MouseOptions): Operation<ActionReceipt>;
-		doubleClick(point: Point, options?: MouseOptions): Operation<ActionReceipt>;
-		drag(start: Point, end: Point, options?: MouseOptions): Operation<ActionReceipt>;
-		wheel(options: WheelOptions): Operation<ActionReceipt>;
-	};
-	readonly process: {
-		status(): ProcessStatus;
-		signal(signal: string, target?: 'child' | 'process-group'): Operation<ActionReceipt>;
-		waitForExit(options?: AssertionOptions): Operation<ProcessStatus>;
-	};
-	readonly screen: ScreenReader;
-	readonly revisions: OperationRevisionObserver;
-	readonly history: OperationHistoryReader;
-	readonly graphics: OperationGraphicsReader;
-	getByText(text: string, options?: TextLocatorOptions): OperationLocator;
-	region(rect: Rect): OperationRegion;
-	resize(viewport: Viewport): Operation<ActionReceipt>;
-	close(): Operation<ActionReceipt>;
-}
-
-export interface OperationLocatorExpectation {
-	toBePresent(options?: AssertionOptions): Operation<LocatorMatch>;
-	toBeAbsent(options?: StableAssertionOptions): Operation<void>;
-	toBeStable(options?: StableAssertionOptions): Operation<LocatorMatch>;
-}
-export interface AsyncLocatorExpectation {
-	toBePresent(options?: AssertionOptions): Promise<LocatorMatch>;
-	toBeAbsent(options?: StableAssertionOptions): Promise<void>;
-	toBeStable(options?: StableAssertionOptions): Promise<LocatorMatch>;
-}
-export interface OperationTerminalExpectation {
-	toSatisfy(
-		predicate: (snapshot: ScreenSnapshot) => boolean,
-		options?: StableAssertionOptions,
-	): Operation<ScreenSnapshot>;
-	toHaveShown(
-		predicate: (snapshot: ScreenSnapshot) => boolean,
-		options?: TransientAssertionOptions,
-	): Operation<ScreenRevision>;
-	toHaveShownText(text: string, options?: TransientAssertionOptions): Operation<ScreenRevision>;
-}
-export interface AsyncTerminalExpectation {
-	toSatisfy(
-		predicate: (snapshot: ScreenSnapshot) => boolean,
-		options?: StableAssertionOptions,
-	): Promise<ScreenSnapshot>;
-	toHaveShown(
-		predicate: (snapshot: ScreenSnapshot) => boolean,
-		options?: TransientAssertionOptions,
-	): Promise<ScreenRevision>;
-	toHaveShownText(text: string, options?: TransientAssertionOptions): Promise<ScreenRevision>;
+export interface AsyncProcess {
+	status(): ProcessStatus;
+	signal(signal: string, target?: 'child' | 'process-group'): Promise<ActionReceipt>;
+	waitForExit(options?: ExitOptions): Promise<ProcessStatus>;
 }

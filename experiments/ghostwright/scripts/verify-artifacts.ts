@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { access, constants, lstat, readdir, readFile } from 'node:fs/promises';
+import { pointerShapes } from '../src/terminal/pointer.ts';
 import { terminfoEntries } from '../src/assets.ts';
 import { GhostwrightError } from '../src/errors.ts';
 
@@ -23,7 +24,7 @@ function hostTarget(bytes: Buffer): string | undefined {
 
 const root = new URL('..', import.meta.url),
 	lock = JSON.parse(await readFile(new URL('ghostty.lock.json', root), 'utf8'));
-if (lock.protocolVersion !== 1 || lock.bindingVersion !== 2)
+if (lock.protocolVersion !== 1 || lock.bindingVersion !== 3)
 	throw new GhostwrightError({
 		code: 'GW_VERSION_MISMATCH',
 		message: 'protocol or binding version mismatch',
@@ -92,8 +93,54 @@ const instance = await WebAssembly.instantiate(wasm, { env: { log() {} } }),
 	pointer = wasmExports.ghostty_type_json(),
 	bytes = new Uint8Array((wasmExports.memory as WebAssembly.Memory).buffer);
 let end = pointer;
-while (bytes[end] !== 0) end++;
-const layouts = JSON.parse(new TextDecoder().decode(bytes.subarray(pointer, end)));
+while (end < bytes.length && bytes[end] !== 0) end++;
+const {
+	schema,
+	abi,
+	types: layouts,
+} = JSON.parse(new TextDecoder().decode(bytes.subarray(pointer, end)));
+if (schema !== 1 || abi?.pointer_size !== 4 || !layouts)
+	throw new GhostwrightError({
+		code: 'GW_ABI_MISMATCH',
+		message: 'Expected the wasm32 ABI manifest',
+	});
+for (const [type, entries] of Object.entries(lock.abi.enumValues)) {
+	for (const [name, value] of Object.entries(entries as Record<string, number>)) {
+		if (layouts[type]?.values?.[name] !== value)
+			throw new GhostwrightError({
+				code: 'GW_ABI_MISMATCH',
+				message: `ghostty-vt.wasm: unexpected ${type}.${name}`,
+			});
+	}
+}
+const shapes = layouts.GhosttyMouseShape.values;
+for (const [name, value] of Object.entries(shapes)) {
+	if (name === 'MAX_VALUE') continue;
+	if (typeof value !== 'number' || pointerShapes[value] !== name.toLowerCase().replaceAll('_', '-'))
+		throw new GhostwrightError({
+			code: 'GW_ABI_MISMATCH',
+			message: `ghostty-vt.wasm: unexpected mouse pointer shape ${name}`,
+		});
+}
+const version = wasmExports.ghostty_wasm_alloc(8);
+try {
+	if (wasmExports.ghostty_build_info(layouts.GhosttyBuildInfo.values.VERSION_STRING, version) !== 0)
+		throw new GhostwrightError({
+			code: 'GW_VERSION_MISMATCH',
+			message: 'Cannot read libghostty-vt version',
+		});
+	const view = new DataView(wasmExports.memory.buffer);
+	const start = view.getUint32(version, true);
+	const length = view.getUint32(version + 4, true);
+	const actual = new TextDecoder().decode(new Uint8Array(view.buffer, start, length));
+	if (actual !== lock.ghostty.version)
+		throw new GhostwrightError({
+			code: 'GW_VERSION_MISMATCH',
+			message: `Expected libghostty-vt ${lock.ghostty.version}, got ${actual}`,
+		});
+} finally {
+	wasmExports.ghostty_wasm_free(version, 8);
+}
 for (const [name, size] of Object.entries(lock.abi.structSizes))
 	if (layouts[name]?.size !== size)
 		throw new GhostwrightError({
@@ -101,15 +148,18 @@ for (const [name, size] of Object.entries(lock.abi.structSizes))
 			message: `ghostty-vt.wasm: ${name} size mismatch (expected ${size}, got ${layouts[name]?.size})`,
 		});
 if (lock.graphics?.kittyGraphics) {
-	const out = wasmExports.ghostty_wasm_alloc_u8_array(1);
+	const out = wasmExports.ghostty_wasm_alloc(1);
 	try {
-		if (wasmExports.ghostty_build_info(2, out) !== 0 || bytes[out] === 0)
+		if (
+			wasmExports.ghostty_build_info(layouts.GhosttyBuildInfo.values.KITTY_GRAPHICS, out) !== 0 ||
+			new Uint8Array(wasmExports.memory.buffer)[out] === 0
+		)
 			throw new GhostwrightError({
 				code: 'GW_KITTY_GRAPHICS',
 				message: 'ghostty-vt.wasm: Kitty graphics capability is absent',
 			});
 	} finally {
-		wasmExports.ghostty_wasm_free_u8_array(out, 1);
+		wasmExports.ghostty_wasm_free(out, 1);
 	}
 }
 console.info(

@@ -1,0 +1,291 @@
+import { AssetIntegrityError, GhostwrightError, InvalidOptionsError } from '../errors.ts';
+import { normalizeViewport } from '../profile.ts';
+import { openBackend } from '../terminal/backend-scope.ts';
+import { isPointerInteraction } from '../terminal/pointer.ts';
+import { initialScreen, screenRevision } from '../terminal/revision.ts';
+import type { BackendIdentity, CreateBackend } from '../backend.ts';
+import type {
+	ScreenReader,
+	ScreenSnapshot,
+	TerminalExtensionDefinition,
+	PointerInteraction,
+	Viewport,
+} from '../types.ts';
+
+type Size = Readonly<Required<Viewport>>;
+type Change =
+	| { kind: 'output'; base64: string }
+	| { kind: 'resize'; viewport: Size }
+	| PointerInteraction;
+
+/** Elapsed milliseconds from capture start. Array order breaks timestamp ties. */
+export type RecordingEvent = Readonly<Change & { timestamp: number }>;
+
+/** A portable display history. It contains terminal output, never a copy of typed input. */
+export interface Recording {
+	readonly version: 1;
+	/** Producer identity, when available. Display recordings can travel between renderers. */
+	readonly backend?: BackendIdentity;
+	readonly viewport: Size;
+	readonly events: readonly RecordingEvent[];
+}
+
+export interface Recorder extends TerminalExtensionDefinition {
+	/** Freeze the history so far. Valid during the session and after disposal. */
+	snapshot(): Recording;
+}
+
+const maxBytes = 4 * 1024 * 1024;
+const maxEvents = 10_000;
+
+/** Shared by live capture and projection from a diagnostic trace. */
+export class RecordingLog {
+	readonly #viewport: Size;
+	readonly #backend?: BackendIdentity;
+	readonly #events: RecordingEvent[] = [];
+	#bytes = 0;
+	#overflow = false;
+	constructor(viewport: Viewport, backend?: BackendIdentity) {
+		if (backend !== undefined) {
+			if (
+				typeof backend?.name !== 'string' ||
+				!backend.name ||
+				typeof backend.version !== 'string' ||
+				!backend.version
+			)
+				throw new AssetIntegrityError('Invalid recording backend identity');
+			this.#backend = Object.freeze({ name: backend.name, version: backend.version });
+		}
+		this.#viewport = Object.freeze(normalizeViewport(viewport));
+	}
+	#append(change: Change, timestamp: number): void {
+		if (this.#events.length >= maxEvents) this.#overflow = true;
+		if (!this.#overflow) this.#events.push(Object.freeze({ ...change, timestamp }));
+	}
+	output(bytes: Uint8Array, timestamp: number): void {
+		this.#bytes += bytes.length;
+		if (this.#bytes > maxBytes) this.#overflow = true;
+		if (!this.#overflow)
+			this.#append({ kind: 'output', base64: Buffer.from(bytes).toString('base64') }, timestamp);
+	}
+	resize(viewport: Viewport, timestamp: number): void {
+		this.#append(
+			{ kind: 'resize', viewport: Object.freeze(normalizeViewport(viewport)) },
+			timestamp,
+		);
+	}
+	pointer(pointer: PointerInteraction, timestamp: number): void {
+		const { column, row, control, alt, shift, super: meta } = pointer;
+		this.#append(
+			{
+				...(pointer.kind === 'wheel'
+					? { kind: pointer.kind, deltaRows: pointer.deltaRows, deltaColumns: pointer.deltaColumns }
+					: { kind: pointer.kind }),
+				column,
+				row,
+				...(control && { control: true }),
+				...(alt && { alt: true }),
+				...(shift && { shift: true }),
+				...(meta && { super: true }),
+			},
+			timestamp,
+		);
+	}
+	snapshot(): Recording {
+		if (this.#overflow)
+			throw new GhostwrightError({
+				code: 'GW_RECORDING_LIMIT',
+				message: 'Recording exceeds 4 MiB or 10,000 events. Replay would be incomplete.',
+			});
+		return Object.freeze({
+			version: 1,
+			...(this.#backend && { backend: this.#backend }),
+			viewport: this.#viewport,
+			events: Object.freeze(this.#events.slice()),
+		});
+	}
+}
+
+const liveRecordings = new WeakMap<ScreenSnapshot, RecordingLog>();
+
+/** Freeze the display history of a live screen with an attached recorder. */
+export function recordingFor(screen: ScreenReader): Recording {
+	const log = liveRecordings.get(screen.current());
+	if (!log)
+		throw new InvalidOptionsError(
+			'Pass a live screen with createRecorder() in its terminal extensions',
+		);
+	return log.snapshot();
+}
+
+/** Attach once as a terminal extension. Input and private OSC descriptions stay out of the recording. */
+export function createRecorder(): Recorder {
+	let log: RecordingLog | undefined;
+	return {
+		id: 'ghostwright.recording',
+		setup({ current, backend, onOutput, onAction, onFrame }) {
+			if (log)
+				throw new GhostwrightError({
+					code: 'GW_RECORDING_STATE',
+					message: 'Create a new recorder for each terminal',
+				});
+			let frame = current();
+			const history = new RecordingLog(frame.viewport, backend);
+			liveRecordings.set(frame, history);
+			onFrame((next) => {
+				liveRecordings.delete(frame);
+				frame = next;
+				liveRecordings.set(frame, history);
+			});
+			log = history;
+			const start = performance.now();
+			const now = (): number => performance.now() - start;
+			onOutput((bytes) => history.output(bytes, now()));
+			onAction((action) => {
+				if (isPointerInteraction(action)) history.pointer(action, now());
+				if (action.kind === 'resize') history.resize(action, now());
+			});
+			return () => {
+				liveRecordings.delete(frame);
+			};
+		},
+		snapshot() {
+			if (!log)
+				throw new GhostwrightError({
+					code: 'GW_RECORDING_STATE',
+					message: 'Attach the recorder to a terminal first',
+				});
+			return log.snapshot();
+		},
+	};
+}
+
+/** Read a versioned recording written with JSON.stringify. No commands or input are executed. */
+export function parseRecording(json: string): Recording {
+	if (Buffer.byteLength(json) > 8 * 1024 * 1024)
+		throw new AssetIntegrityError('Recording exceeds 8 MiB');
+	let data: Recording;
+	try {
+		data = JSON.parse(json);
+	} catch (cause) {
+		throw new AssetIntegrityError('Invalid recording JSON', { cause });
+	}
+	if (data?.version !== 1 || !Array.isArray(data.events) || data.events.length > maxEvents)
+		throw new AssetIntegrityError('Unsupported recording format');
+	let size = checkedSize(data.viewport);
+	const log = new RecordingLog(size, data.backend);
+	let last = 0;
+	for (const event of data.events) {
+		if (!Number.isFinite(event?.timestamp) || event.timestamp < last)
+			throw new AssetIntegrityError('Invalid recording timestamp');
+		last = event.timestamp;
+		switch (event.kind) {
+			case 'output': {
+				if (typeof event.base64 !== 'string')
+					throw new AssetIntegrityError('Missing recorded output');
+				const bytes = Buffer.from(event.base64, 'base64');
+				if (bytes.toString('base64') !== event.base64)
+					throw new AssetIntegrityError('Invalid recorded output');
+				log.output(bytes, last);
+				break;
+			}
+			case 'resize':
+				size = checkedSize(event.viewport);
+				log.resize(size, last);
+				break;
+			case 'down':
+			case 'up':
+			case 'wheel':
+			case 'move':
+				if (
+					event.kind === 'wheel' &&
+					(!Number.isSafeInteger(event.deltaRows) ||
+						!Number.isSafeInteger(event.deltaColumns) ||
+						(!event.deltaRows && !event.deltaColumns))
+				)
+					throw new AssetIntegrityError('Invalid recorded wheel delta');
+				if (
+					!Number.isInteger(event.column) ||
+					event.column < 0 ||
+					event.column >= size.columns ||
+					!Number.isInteger(event.row) ||
+					event.row < 0 ||
+					event.row >= size.rows ||
+					[event.control, event.alt, event.super, event.shift].some(
+						(mod) => mod !== undefined && typeof mod !== 'boolean',
+					)
+				)
+					throw new AssetIntegrityError('Invalid recorded pointer');
+				log.pointer(event, last);
+				break;
+			default:
+				throw new AssetIntegrityError('Unknown recording event');
+		}
+	}
+	return log.snapshot();
+}
+
+function checkedSize(viewport: Viewport): Size {
+	if (!Number.isInteger(viewport?.columns) || !Number.isInteger(viewport?.rows))
+		throw new AssetIntegrityError('Missing recording viewport');
+	try {
+		return normalizeViewport(viewport);
+	} catch (cause) {
+		throw new AssetIntegrityError('Invalid recording viewport', { cause });
+	}
+}
+
+export interface RecordingFrame {
+	readonly event: RecordingEvent;
+	readonly pointer?: Readonly<PointerInteraction>;
+	readonly screen: ScreenSnapshot;
+}
+
+/** Replay display events without a PTY or an application. No terminal replies are delivered. */
+export async function* replayRecording(
+	recording: Recording,
+	options: {
+		backend?: CreateBackend;
+		/** Reject missing or different emulator identities when verifying a recorded result. */
+		requireMatchingBackend?: boolean;
+	} = {},
+): AsyncGenerator<RecordingFrame, ScreenSnapshot> {
+	if (recording.version !== 1) throw new AssetIntegrityError('Unsupported recording version');
+	await using owner = await openBackend(
+		{ viewport: normalizeViewport(recording.viewport) },
+		{ create: options.backend },
+	);
+	const engine = owner.backend;
+	if (
+		options.requireMatchingBackend &&
+		(recording.backend?.name !== engine.identity.name ||
+			recording.backend.version !== engine.identity.version)
+	)
+		throw new AssetIntegrityError('Recording requires a matching backend name and version');
+	let screen = initialScreen(engine.snapshot());
+	let pointer: Readonly<PointerInteraction> | undefined;
+	for (const event of recording.events) {
+		if (isPointerInteraction(event)) {
+			pointer = event;
+		} else {
+			const update =
+				event.kind === 'resize'
+					? engine.resize(event.viewport)
+					: engine.write(Buffer.from(event.base64, 'base64'));
+			screen =
+				screenRevision(screen, {
+					decoded: update.snapshot,
+					sequence: screen.sequence + 1,
+					cause: event.kind === 'resize' ? 'resize' : 'pty-output',
+					timestamp: event.timestamp,
+				})?.snapshot ?? screen;
+			if (
+				pointer &&
+				(pointer.column >= screen.viewport.columns || pointer.row >= screen.viewport.rows)
+			)
+				pointer = undefined;
+		}
+		yield Object.freeze({ event, pointer, screen });
+	}
+	return screen;
+}

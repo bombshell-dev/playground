@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { join } from 'node:path';
-import { expectTerminal, withTerminalAsync } from '../../src/index.ts';
+import { withTerminal } from 'ghostwright';
 
 test('interactive bash restores its screen after vi exits', async () => {
 	const directory = await mkdtemp(join(tmpdir(), 'ghostwright-bash-vi-')),
@@ -11,7 +11,7 @@ test('interactive bash restores its screen after vi exits', async () => {
 	await writeFile(fixture, 'GHOSTWRIGHT_VI_MARKER\n');
 
 	try {
-		await withTerminalAsync(
+		await withTerminal(
 			{
 				command: 'bash',
 				args: ['--noprofile', '--norc', '-i'],
@@ -27,21 +27,22 @@ test('interactive bash restores its screen after vi exits', async () => {
 				trace: 'off',
 			},
 			async (terminal) => {
-				await expectTerminal(terminal).toSatisfy(
-					(snapshot) => snapshot.lines.some((line) => line.text.includes('GHOSTWRIGHT_PROMPT> ')),
-					{ timeoutMs: 5_000, settleMs: 100 },
-				);
+				await terminal.screen.findAllByText('GHOSTWRIGHT_PROMPT> ', {
+					timeoutMs: 5_000,
+					settleMs: 100,
+				});
 
 				await terminal.keyboard.type('echo hello world');
 				await terminal.keyboard.press('Enter');
-				await expectTerminal(terminal).toSatisfy(
-					(snapshot) => snapshot.lines.some((line) => line.text.trim() === 'hello world'),
-					{ timeoutMs: 5_000, settleMs: 100 },
-				);
+				await terminal.screen.findByText('hello world', {
+					exact: true,
+					timeoutMs: 5_000,
+					settleMs: 100,
+				});
 
 				await terminal.keyboard.type(`vi ${fixture}`);
 				await terminal.keyboard.press('Enter');
-				await expectTerminal(terminal.getByText('GHOSTWRIGHT_VI_MARKER')).toBePresent({
+				await terminal.screen.findByText('GHOSTWRIGHT_VI_MARKER', {
 					timeoutMs: 5_000,
 				});
 				expect(terminal.screen.current().activeBuffer).toBe('alternate');
@@ -50,15 +51,16 @@ test('interactive bash restores its screen after vi exits', async () => {
 				await terminal.keyboard.type(':q!');
 				await terminal.keyboard.press('Enter');
 
-				await expectTerminal(terminal).toSatisfy(
-					(snapshot) => snapshot.lines.some((line) => line.text.includes('GHOSTWRIGHT_PROMPT> ')),
-					{ timeoutMs: 5_000, settleMs: 100 },
-				);
+				await terminal.screen.findAllByText('GHOSTWRIGHT_PROMPT> ', {
+					timeoutMs: 5_000,
+					settleMs: 100,
+				});
 				expect(terminal.screen.current().activeBuffer).toBe('primary');
-				await expectTerminal(terminal).toSatisfy(
-					(snapshot) => snapshot.lines.some((line) => line.text.trim() === 'hello world'),
-					{ timeoutMs: 5_000, settleMs: 100 },
-				);
+				await terminal.screen.findByText('hello world', {
+					exact: true,
+					timeoutMs: 5_000,
+					settleMs: 100,
+				});
 
 				await terminal.keyboard.type('exit');
 				await terminal.keyboard.press('Enter');

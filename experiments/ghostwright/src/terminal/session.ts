@@ -1,16 +1,20 @@
+import { isDeepStrictEqual } from 'node:util';
+import { describeScreen } from '../diagnostics.ts';
+import type { Scope } from 'effection';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve } from 'node:path';
 import {
 	CoordinateRangeError,
+	ExtensionLifecycleError,
 	DenoPermissionError,
 	GhostwrightError,
-	HistoryChangedError,
 	HistoryEvictedError,
 	LaunchError,
 	ProcessExitedError,
+	WriteInterruptedError,
 	ReservedEnvironmentError,
 	SessionClosedError,
-	StrictLocatorError,
+	UnsupportedModifierError,
 	TerminalAssertionError,
 } from '../errors.ts';
 import {
@@ -20,23 +24,22 @@ import {
 	resolveAssets,
 } from '../profile.ts';
 import { FrameKind } from '../pty/protocol.ts';
+import { initialScreen, screenRevision } from './revision.ts';
+import { InProcessConnection } from './in-process.ts';
 import { SidecarClient } from '../pty/client.ts';
 import { SessionTrace } from '../tracing/trace.ts';
+import { isPointerInteraction } from './pointer.ts';
+import { parseKey } from '../keys.ts';
+import { DEFAULT_ASSERTION_TIMEOUT_MS } from '../types.ts';
 import type {
 	ActionReceipt,
-	AsyncLocator,
-	AsyncRegion,
-	AsyncTerminal,
+	AsyncKeyboard,
+	BackendScreen,
 	CellChange,
 	KeyName,
-	HistoryLine,
-	HistoryMatch,
-	HistoryQuery,
-	HistoryRange,
-	HistorySearchOptions,
 	KeyPress,
 	KittyImageSnapshot,
-	LocatorMatch,
+	HoverOptions,
 	MouseOptions,
 	Point,
 	ProcessStatus,
@@ -44,18 +47,34 @@ import type {
 	RevisionCollection,
 	RevisionCollectionOptions,
 	RevisionRangeQuery,
-	ScreenCell,
 	ScreenReader,
 	ScreenRevision,
 	ScreenSnapshot,
 	TerminalLaunchOptions,
-	TextLocatorOptions,
+	TerminalOptions,
+	TerminalInteraction,
 	TraceableInputOptions,
 	Viewport,
-	WheelOptions,
 } from '../types.ts';
-import { GhosttyWasmTerminal } from './wasm.ts';
-function concatBytes(parts: readonly Uint8Array[]) {
+import type { PointMouse } from '../mouse.ts';
+import { createHistoryReader } from './history.ts';
+import { ExtensionLifecycle } from './lifecycle.ts';
+import { TerminalOutput } from './output.ts';
+import type { Observations } from '../observations.ts';
+import type { TerminalBackend, TerminalEffect } from '../backend.ts';
+import { openBackend, type BackendScope } from './backend-scope.ts';
+interface WriteOptions extends TraceableInputOptions {
+	/** Pointer gestures already own a command-queue slot. */
+	submit?: <T>(operation: () => Promise<T>) => Promise<T>;
+	signal?: AbortSignal;
+	interaction?: TerminalInteraction;
+}
+
+type ControlCommand =
+	| { kind: FrameKind.RESIZE; value: Required<Viewport> }
+	| { kind: FrameKind.SIGNAL; value: { signal: string; target: 'child' | 'process-group' } };
+
+function concatBytes(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 	const result = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
 	let offset = 0;
 	for (const part of parts) {
@@ -64,25 +83,18 @@ function concatBytes(parts: readonly Uint8Array[]) {
 	}
 	return result;
 }
-function visualKey(s: ScreenSnapshot) {
-	return JSON.stringify([
-		s.lines.map((l) => l.cells.map((c) => [c.text, c.style])),
-		s.cursor,
-		s.activeBuffer,
-		s.viewport,
-		// Only renderer-visible graphics participate in visual settlement.
-		s.graphics.placements.filter((placement) => placement.viewport.visible),
-	]);
-}
-function observableKey(s: ScreenSnapshot) {
-	return JSON.stringify([visualKey(s), s.graphics, s.modes, s.title, s.workingDirectory]);
-}
-export class TerminalSession implements AsyncTerminal {
-	#host!: SidecarClient;
-	#engine!: GhosttyWasmTerminal;
+
+/** Own the emulator, transport, observations and cleanup for one terminal. */
+export class TerminalSession {
+	#host!: SidecarClient | InProcessConnection;
+	observations!: Observations;
+	#engine!: TerminalBackend;
+	#backendScope!: BackendScope;
+	readonly #started = performance.now();
 	#snapshot!: ScreenSnapshot;
 	#status: ProcessStatus = { state: 'starting', ptyEof: false };
 	#closed = false;
+	#closePromise?: Promise<void>;
 	#action = 0;
 	#revision = 0;
 	#history: ScreenRevision[] = [];
@@ -94,27 +106,127 @@ export class TerminalSession implements AsyncTerminal {
 	#listeners = new Set<() => void>();
 	#outputPump: Promise<void> = Promise.resolve();
 	#commands: Promise<unknown> = Promise.resolve();
-	#lastAction?: ActionReceipt;
+	#queuedCommands = 0;
 	#mouseDown = false;
-	#trace: SessionTrace;
+	#trace!: SessionTrace;
 	#viewport;
 	#fatalError?: Error;
+	#outputStream!: TerminalOutput;
+	#extensions!: ExtensionLifecycle;
+	#sourceFrameSequence = 0;
 	#exitResolve!: (s: ProcessStatus) => void;
 	#exitPromise: Promise<ProcessStatus>;
-	private constructor(readonly options: TerminalLaunchOptions) {
+	private constructor(readonly options: Partial<TerminalLaunchOptions>) {
+		for (const [label, value] of [
+			['commandTimeoutMs', options.commandTimeoutMs],
+			['assertionTimeoutMs', options.assertionTimeoutMs],
+			['hangupGraceMs', options.cleanup?.hangupGraceMs],
+			['terminateGraceMs', options.cleanup?.terminateGraceMs],
+			['postExitDrainMs', options.cleanup?.postExitDrainMs],
+			['maxRevisions', options.history?.maxRevisions],
+			['maxRawBytes', options.history?.maxRawBytes],
+			['maxDecodedBytes', options.history?.maxDecodedBytes],
+			['graphics.storageLimitBytes', options.graphics?.storageLimitBytes],
+		] as const)
+			if (value !== undefined && (!Number.isSafeInteger(value) || value < 0))
+				throw new CoordinateRangeError(`${label} must be a nonnegative safe integer`);
 		this.#viewport = normalizeViewport(options.viewport);
-		const t =
-				typeof options.trace === 'string'
-					? options.trace
-					: (options.trace?.policy ?? 'retain-on-failure'),
-			dir =
-				typeof options.trace === 'object'
-					? (options.trace.directory ?? '.ghostwright')
-					: '.ghostwright';
-		this.#trace = new SessionTrace({ options, policy: t, directory: dir });
 		this.#exitPromise = new Promise((r) => (this.#exitResolve = r));
 	}
-	static async launch(options: TerminalLaunchOptions) {
+	async #initialize<T extends SidecarClient | InProcessConnection>(
+		connect: () => Promise<T> | T,
+		parent?: Scope,
+	): Promise<T> {
+		const { options } = this;
+		this.#backendScope = await openBackend(
+			{
+				viewport: this.#viewport,
+				graphicsStorageLimitBytes: options.graphics?.storageLimitBytes,
+			},
+			{ create: options.backend, parent },
+		);
+		this.#engine = this.#backendScope.backend;
+		this.history = createHistoryReader(this.#engine, {
+			drain: () => this.#outputPump,
+			generation: () => this.#terminalHistoryGeneration,
+		});
+		const trace = options.trace;
+		this.#trace = new SessionTrace({
+			options,
+			backend: this.#engine.identity,
+			policy: typeof trace === 'string' ? trace : (trace?.policy ?? 'retain-on-failure'),
+			directory:
+				typeof trace === 'object' && trace.directory !== undefined
+					? trace.directory
+					: '.ghostwright',
+		});
+		this.#extensions = new ExtensionLifecycle(() => this.#snapshot);
+		try {
+			this.#snapshot = initialScreen(this.#engine.snapshot());
+			this.#outputStream = new TerminalOutput(
+				options.extensions ?? [],
+				() => this.#snapshot,
+				(bytes) => {
+					this.#extensions.output(bytes);
+					const update = this.#engine.write(bytes);
+					this.#terminalHistoryGeneration++;
+					this.#publish(update.snapshot, 'pty-output');
+					this.#effects(update.effects);
+					return this.#snapshot;
+				},
+				(error) => this.#trace.add('extension-diagnostic', { message: error.message }),
+			);
+		} catch (error) {
+			await this.#backendScope[Symbol.asyncDispose]();
+			throw error;
+		}
+		this.observations = this.#outputStream.observations;
+		this.observations.subscribe((observation) => {
+			this.#trace.add('observation', {
+				observation: observation.sequence,
+				kind: observation.kind,
+				screenSequence: observation.screen.sequence,
+			});
+			this.#notify();
+		});
+		this.#trace.add('kitty-capability', {
+			supported: this.#snapshot.graphics.supported,
+			storageLimitBytes: this.#snapshot.graphics.storageLimitBytes,
+			profile: this.#snapshot.graphics.supported ? 'direct-raw-only' : 'disabled',
+		});
+		try {
+			await this.#extensions.install(options.extensions ?? [], this.#engine.identity);
+			const connection = await connect();
+			this.#host = connection;
+			return connection;
+		} catch (error) {
+			try {
+				await this.#release();
+			} catch (cleanupError) {
+				throw new ExtensionLifecycleError('Terminal launch and extension cleanup failed', [
+					error,
+					cleanupError,
+				]);
+			}
+			throw error;
+		}
+	}
+
+	static async connect(
+		options: TerminalOptions,
+	): Promise<{ session: TerminalSession; connection: InProcessConnection }> {
+		assertSupportedRuntime();
+		const session = new TerminalSession({ ...options, trace: 'off' });
+		let sequence = 0;
+		const connection = await session.#initialize(
+			() =>
+				new InProcessConnection(session.#viewport, (bytes) => session.#output(bytes, ++sequence)),
+		);
+		session.#status = { state: 'running', ptyEof: false };
+		return { session, connection };
+	}
+
+	static async launch(options: TerminalLaunchOptions, parent?: Scope): Promise<TerminalSession> {
 		assertSupportedRuntime();
 		if (!options.command || options.command.includes('\0'))
 			throw new GhostwrightError({
@@ -134,20 +246,6 @@ export class TerminalSession implements AsyncTerminal {
 					code: 'GW_INVALID_ARGUMENT',
 					message: `${label} must not contain NUL`,
 				});
-		for (const [label, value] of [
-			['commandTimeoutMs', options.commandTimeoutMs],
-			['assertionTimeoutMs', options.assertionTimeoutMs],
-			['settleMs', options.settleMs],
-			['hangupGraceMs', options.cleanup?.hangupGraceMs],
-			['terminateGraceMs', options.cleanup?.terminateGraceMs],
-			['postExitDrainMs', options.cleanup?.postExitDrainMs],
-			['maxRevisions', options.history?.maxRevisions],
-			['maxRawBytes', options.history?.maxRawBytes],
-			['maxDecodedBytes', options.history?.maxDecodedBytes],
-			['graphics.storageLimitBytes', options.graphics?.storageLimitBytes],
-		] as const)
-			if (value !== undefined && (!Number.isSafeInteger(value) || value < 0))
-				throw new CoordinateRangeError(`${label} must be a nonnegative safe integer`);
 		const self = new TerminalSession(options),
 			assets = await resolveAssets(options),
 			cwd = resolve(options.cwd ?? process.cwd());
@@ -162,21 +260,15 @@ export class TerminalSession implements AsyncTerminal {
 				);
 			throw cause;
 		}
-		self.#engine = await GhosttyWasmTerminal.create(
-			self.#viewport,
-			options.graphics?.storageLimitBytes ?? 64 * 1024 * 1024,
+		const host = await self.#initialize(
+			() => SidecarClient.start(assets.host, options.commandTimeoutMs ?? 5000),
+			parent,
 		);
-		self.#snapshot = self.#engine.snapshot();
-		self.#trace.add('kitty-capability', {
-			supported: self.#snapshot.graphics.supported,
-			storageLimitBytes: self.#snapshot.graphics.storageLimitBytes,
-			profile: self.#snapshot.graphics.supported ? 'direct-raw-only' : 'disabled',
-		});
-		self.#host = await SidecarClient.start(assets.host, options.commandTimeoutMs ?? 5000);
-		self.#host.on('output', (b, seq) => {
+		host.on('output', (b, seq) => {
 			self.#outputPump = self.#outputPump
 				.then(() => self.#output(b, seq))
 				.catch((error) => {
+					self.#fatalError = error;
 					self.#status = { ...self.#status, state: 'failed' };
 					self.#trace.add('output-pump-error', {
 						message: error instanceof Error ? error.message : String(error),
@@ -185,13 +277,13 @@ export class TerminalSession implements AsyncTerminal {
 					self.#exitResolve(self.#status);
 				});
 		});
-		self.#host.on('exit', (x) => {
+		host.on('exit', (x) => {
 			self.#status = { ...self.#status, state: 'exited', ...x };
 			self.#trace.add('process-exit', x);
 			self.#notify();
 			if (self.#status.ptyEof) self.#exitResolve(self.#status);
 		});
-		self.#host.on('eof', () => {
+		host.on('eof', () => {
 			void self.#outputPump.then(() => {
 				self.#status = { ...self.#status, ptyEof: true };
 				self.#trace.add('pty-eof');
@@ -199,7 +291,7 @@ export class TerminalSession implements AsyncTerminal {
 				if (self.#status.state === 'exited') self.#exitResolve(self.#status);
 			});
 		});
-		self.#host.on('fatal', (e) => {
+		host.on('fatal', (e) => {
 			self.#fatalError = e;
 			self.#status = { ...self.#status, state: 'failed' };
 			self.#trace.add('sidecar-error', { message: e.message });
@@ -208,7 +300,7 @@ export class TerminalSession implements AsyncTerminal {
 		});
 		let spawned: { pid?: number; processGroupId?: number };
 		try {
-			spawned = await self.#host.spawn({
+			spawned = await host.spawn({
 				command: options.command,
 				args: options.args ?? [],
 				cwd,
@@ -221,106 +313,131 @@ export class TerminalSession implements AsyncTerminal {
 				},
 			});
 		} catch (cause) {
-			self.#host.forceKill();
-			self.#engine.free();
-			throw new LaunchError(
+			host.forceKill();
+			await self.#outputPump;
+			self.#closed = true;
+			const failure = new LaunchError(
 				`Unable to launch ${JSON.stringify(options.command)} in ${JSON.stringify(cwd)}`,
 				{ cause },
 			);
+			try {
+				await self.#release();
+			} catch (error) {
+				throw new ExtensionLifecycleError('Terminal launch and extension cleanup failed', [
+					failure,
+					error,
+				]);
+			}
+			throw failure;
 		}
 		if (self.#fatalError) {
-			self.#engine.free();
-			throw new LaunchError(
+			host.forceKill();
+			await self.#outputPump;
+			self.#closed = true;
+			const failure = new LaunchError(
 				`Unable to launch ${JSON.stringify(options.command)} in ${JSON.stringify(cwd)}: ${self.#fatalError.message}`,
 				{ cause: self.#fatalError },
 			);
+			try {
+				await self.#release();
+			} catch (error) {
+				throw new ExtensionLifecycleError('Terminal launch and extension cleanup failed', [
+					failure,
+					error,
+				]);
+			}
+			throw failure;
 		}
+		// A short-lived child can exit or reach EOF before spawn's promise resumes.
+		// Preserve those observations while adding the acknowledged identity.
 		self.#status = {
-			state: 'running',
+			...self.#status,
+			state: self.#status.state === 'starting' ? 'running' : self.#status.state,
 			pid: spawned.pid,
 			processGroupId: spawned.processGroupId,
-			ptyEof: false,
 		};
 		self.#trace.add('spawned', { pid: spawned.pid, processGroupId: spawned.processGroupId });
 		return self;
 	}
-	get trace() {
+	get trace(): SessionTrace {
 		return this.#trace;
 	}
-	get revisionHistory() {
-		return this.#history;
+	hasExtension(id: string): boolean {
+		return (this.options.extensions ?? []).some((extension) => extension.id === id);
 	}
-	get lastAction() {
-		return this.#lastAction;
+	now(): number {
+		return performance.now() - this.#started;
 	}
-	now() {
-		return this.#engine.now();
-	}
-	#notify() {
+	#notify(): void {
 		for (const f of this.#listeners) f();
 	}
 	subscribe(f: () => void) {
 		this.#listeners.add(f);
 		return () => this.#listeners.delete(f);
 	}
-	async #output(bytes: Uint8Array, sourceFrameSequence: number) {
+	#output(bytes: Uint8Array, sourceFrameSequence: number): void {
 		if (this.#closed) return;
 		this.#trace.output(bytes, sourceFrameSequence);
 		this.#raw.push(bytes.slice());
 		const max = this.options.history?.maxRawBytes ?? 4 * 1024 * 1024;
 		while (this.#raw.reduce((n, b) => n + b.length, 0) > max) this.#raw.shift();
-		this.#engine.write(bytes);
-		// Any output can append, prune, reflow, reset, or switch Ghostty's active page list.
-		// Incrementing conservatively prevents a caller from mixing pagination layouts.
-		this.#terminalHistoryGeneration++;
-		this.#publish('pty-output', sourceFrameSequence);
-		for (const effect of this.#engine.takeEffects()) {
+		this.#sourceFrameSequence = sourceFrameSequence;
+		this.#outputStream.push(bytes);
+	}
+	#effects(effects: readonly TerminalEffect[]): void {
+		for (const effect of effects) {
 			this.#trace.add('terminal-effect', {
 				effect: effect.type,
 				...(effect.type === 'write-pty' ? { bytes: effect.data.length } : {}),
 			});
 			if (effect.type === 'write-pty') {
 				this.#trace.input(effect.data, 0, false);
-				await this.#command(() => this.#host.write(effect.data));
+				// Parsing output must not wait for a child that has stopped reading replies.
+				void this.#command(() => this.#host.write(effect.data)).catch((error) => {
+					if (this.#closePromise) return;
+					this.#fatalError = error;
+					this.#status = { ...this.#status, state: 'failed' };
+					this.#notify();
+					void this.close().catch(() => undefined);
+				});
 			}
 		}
 	}
 	#command<T>(operation: () => Promise<T>): Promise<T> {
-		const result = this.#commands.then(operation);
-		this.#commands = result;
+		if (this.#queuedCommands >= 1024)
+			return Promise.reject(
+				new GhostwrightError({
+					code: 'GW_BACKPRESSURE',
+					message: 'Terminal command queue limit exceeded',
+				}),
+			);
+		this.#queuedCommands++;
+		const result = this.#commands
+			.then(() => {
+				// CLOSE overtakes the queue; never send another command behind it.
+				this.#ensure('perform queued action');
+				return operation();
+			})
+			.finally(() => {
+				this.#queuedCommands--;
+			});
+		this.#commands = result.catch(() => undefined);
 		return result;
 	}
-	#publish(cause: 'pty-output' | 'resize' | 'reset', sourceFrameSequence?: number) {
-		const decoded = this.#engine.snapshot(cause),
-			lines = decoded.lines.map((line, index) =>
-				JSON.stringify(line) === JSON.stringify(this.#snapshot.lines[index])
-					? this.#snapshot.lines[index]
-					: line,
-			),
-			next = Object.freeze({ ...decoded, lines: Object.freeze(lines) }),
-			changed = observableKey(next) !== observableKey(this.#snapshot);
-		if (!changed) return;
-		const visual = visualKey(next) !== visualKey(this.#snapshot),
-			changedRows: number[] = [];
-		for (let i = 0; i < next.lines.length; i++)
-			if (next.lines[i] !== this.#snapshot.lines[i]) changedRows.push(i);
-		this.#revision++;
-		this.#snapshot = Object.freeze({
-			...next,
-			sequence: this.#revision,
-			lastVisualChangeAt: visual ? next.timestamp : this.#snapshot.lastVisualChangeAt,
-		});
-		const rev = Object.freeze({
-			sequence: this.#revision,
-			timestamp: next.timestamp,
+	#publish(decoded: BackendScreen, cause: ScreenRevision['cause']): void {
+		const rev = screenRevision(this.#snapshot, {
+			decoded,
+			sequence: this.#revision + 1,
+			timestamp: this.now(),
 			cause,
-			sourceFrameSequence,
-			changedRows: Object.freeze(changedRows),
-			visualChange: visual,
-			snapshot: this.#snapshot,
+			sourceFrameSequence: this.#sourceFrameSequence,
 		});
+		if (!rev) return;
+		this.#revision = rev.sequence;
+		this.#snapshot = rev.snapshot;
+		this.#extensions.frame(this.#snapshot);
 		this.#history.push(rev);
-		const decodedSize = changedRows.reduce(
+		const decodedSize = rev.changedRows.reduce(
 			(total, row) => total + JSON.stringify(this.#snapshot.lines[row]).length * 2,
 			512,
 		);
@@ -335,8 +452,8 @@ export class TerminalSession implements AsyncTerminal {
 		this.#trace.add('revision', {
 			revision: this.#revision,
 			cause,
-			changedRows,
-			visualChange: visual,
+			changedRows: rev.changedRows,
+			visualChange: rev.visualChange,
 			graphics: {
 				generation: this.#snapshot.graphics.generation,
 				placements: this.#snapshot.graphics.placements.map((placement) => ({
@@ -352,65 +469,103 @@ export class TerminalSession implements AsyncTerminal {
 		this.#notify();
 	}
 	#ensure(op: string): void {
-		if (this.#closed) throw new SessionClosedError(`Cannot ${op}: terminal session is closed`);
+		if (this.#closed || this.#closePromise)
+			throw new SessionClosedError(`Cannot ${op}: terminal session is closed`);
 	}
-	// oxlint-disable-next-line bombshell-dev/max-params -- internal method
-	async #send(
-		kind: FrameKind,
-		value: unknown,
-		raw = false,
-		delivered = true,
-	): Promise<ActionReceipt> {
+	async #send(command: ControlCommand, signal?: AbortSignal): Promise<ActionReceipt> {
+		signal?.throwIfAborted();
 		this.#ensure('perform action');
 		const before = this.#revision,
 			sequence = ++this.#action;
-		let ack: { bytesWritten?: number };
-		if (kind === FrameKind.WRITE)
-			ack = await this.#command(() => this.#host.write(value as Uint8Array));
-		else if (kind === FrameKind.RESIZE) ack = await this.#command(() => this.#host.resize(value));
-		else if (kind === FrameKind.SIGNAL) ack = await this.#command(() => this.#host.signal(value));
-		else
-			throw new GhostwrightError({ code: 'GW_UNSUPPORTED_ACTION', message: 'Unsupported action' });
+		const ack = await this.#command(() => {
+			signal?.throwIfAborted();
+			if (command.kind === FrameKind.RESIZE) {
+				this.#extensions.action({ kind: 'resize', ...command.value });
+				// Resize our terminal before notifying the child. Its repaint can
+				// arrive before the PTY acknowledgement reaches the caller.
+				this.#viewport = command.value;
+				this.#trace.add('resize', { viewport: command.value });
+				const update = this.#engine.resize(command.value);
+				this.#terminalHistoryGeneration++;
+				this.#publish(update.snapshot, 'resize');
+				this.#effects(update.effects);
+				this.observations.screen(this.#snapshot);
+				return this.#host.resize(command.value);
+			}
+			if (!(this.#host instanceof SidecarClient)) throw new SessionClosedError('No child process');
+			return this.#host.signal(command.value);
+		});
 		const receipt: Readonly<ActionReceipt> = Object.freeze({
 			actionSequence: sequence,
 			screenSequenceBefore: before,
-			acknowledgedAt: this.#engine.now(),
-			deliveredToChild: delivered,
+			acknowledgedAt: this.now(),
 			bytesWritten: ack.bytesWritten ?? 0,
 		});
-		this.#lastAction = receipt as ActionReceipt;
 		this.#trace.add('action', {
 			actionSequence: sequence,
-			kind,
+			kind: command.kind,
 			bytesWritten: ack.bytesWritten ?? 0,
-			...(kind === FrameKind.RESIZE ? { viewport: value } : {}),
 		});
-		return receipt as ActionReceipt;
+		return receipt;
 	}
-	// oxlint-disable-next-line bombshell-dev/max-params -- internal method
-	async #write(
-		data: Uint8Array,
-		delivered = data.length > 0,
-		traceMode: 'record' | 'redact' = 'record',
-	) {
+	#describeInput(data: Uint8Array, { trace, interaction }: WriteOptions): TerminalInteraction {
+		if (trace === 'redact') return { kind: 'write', bytes: data.length, redacted: true };
+		if (
+			interaction &&
+			(isPointerInteraction(interaction) || this.#host instanceof InProcessConnection)
+		)
+			return interaction;
+		return {
+			kind: 'write',
+			bytes: data.length,
+			redacted: false,
+			base64: Buffer.from(data).toString('base64'),
+		};
+	}
+	#dispatch(interaction: TerminalInteraction): void {
+		if (isPointerInteraction(interaction))
+			this.#trace.add(interaction.kind, { pointer: interaction });
+		this.#extensions.action(interaction);
+	}
+	async #write(data: Uint8Array, options: WriteOptions): Promise<ActionReceipt> {
+		const { signal, interaction, submit = (operation) => this.#command(operation) } = options;
+		signal?.throwIfAborted();
 		this.#ensure('write input');
 		const before = this.#revision,
 			sequence = ++this.#action;
 		let total = 0;
-		this.#trace.input(data, sequence, traceMode === 'redact');
+		this.#trace.input(data, sequence, options.trace === 'redact');
+		// Pointer actions still happen with mouse reporting disabled.
+		if (!data.length && interaction && isPointerInteraction(interaction)) {
+			await submit(async () => {
+				signal?.throwIfAborted();
+				this.#dispatch(interaction);
+			});
+		}
 		for (let offset = 0; offset < data.length; offset += 65_536) {
 			const chunk = data.slice(offset, offset + 65_536);
-			const ack = await this.#command(() => this.#host.write(chunk));
-			total += ack.bytesWritten ?? 0;
+			try {
+				const ack = await submit(() => {
+					if (signal?.aborted)
+						throw new WriteInterruptedError(0, 'Input cancelled before the next chunk', {
+							cause: signal.reason,
+						});
+					if (offset === 0) this.#dispatch(this.#describeInput(data, options));
+					return this.#host.write(chunk, signal);
+				});
+				total += ack.bytesWritten ?? 0;
+			} catch (cause) {
+				if (cause instanceof WriteInterruptedError)
+					throw new WriteInterruptedError(total + cause.bytesWritten, cause.message, { cause });
+				throw cause; // Transport failure cannot prove the current chunk's delivery.
+			}
 		}
 		const receipt = Object.freeze({
 			actionSequence: sequence,
 			screenSequenceBefore: before,
-			acknowledgedAt: this.#engine.now(),
-			deliveredToChild: delivered,
+			acknowledgedAt: this.now(),
 			bytesWritten: total,
 		});
-		this.#lastAction = receipt;
 		this.#trace.add('action', {
 			actionSequence: sequence,
 			kind: FrameKind.WRITE,
@@ -418,23 +573,32 @@ export class TerminalSession implements AsyncTerminal {
 		});
 		return receipt;
 	}
-	keyboard = {
-		press: async (key: KeyName | KeyPress) => this.#write(this.#engine.encodeKey(key)),
-		type: async (text: string, options?: TraceableInputOptions) =>
-			this.#write(
-				concatBytes(Array.from(text, (key) => this.#engine.encodeKey(key))),
-				true,
-				options?.trace ?? 'record',
-			),
-		paste: async (text: string, options?: TraceableInputOptions) =>
-			this.#write(this.#engine.encodePaste(text), true, options?.trace ?? 'record'),
-		focus: async (state: 'in' | 'out') => {
-			const b = this.#engine.encodeFocus(state);
-			return this.#write(b);
-		},
-		write: async (data: Uint8Array) => this.#write(data),
-	};
-	#point(p: Point) {
+	keyboardFor(signal?: AbortSignal): AsyncKeyboard {
+		return {
+			press: async (key: KeyName | KeyPress) => {
+				signal?.throwIfAborted();
+				return this.#write(this.#engine.encodeKey(parseKey(key)), {
+					signal,
+					interaction: { kind: 'press', key },
+				});
+			},
+			type: async (text, options) =>
+				this.#write(concatBytes(Array.from(text, (key) => this.#engine.encodeKey(key))), {
+					signal,
+					trace: options?.trace,
+					interaction: { kind: 'type', text },
+				}),
+			paste: async (text, options) =>
+				this.#write(this.#engine.encodePaste(text), {
+					signal,
+					trace: options?.trace,
+					interaction: { kind: 'paste', text },
+				}),
+			focus: async (state) => this.#write(this.#engine.encodeFocus(state), { signal }),
+			write: async (data) => this.#write(data, { signal }),
+		};
+	}
+	#point(p: Point): void {
 		if (
 			!Number.isInteger(p.column) ||
 			!Number.isInteger(p.row) ||
@@ -448,70 +612,126 @@ export class TerminalSession implements AsyncTerminal {
 			);
 	}
 	// oxlint-disable-next-line bombshell-dev/max-params -- internal method
-	#mouse(action: 'move' | 'down' | 'up', p: Point, o: MouseOptions = {}): Promise<ActionReceipt> {
+	async #mouse(
+		action: 'move' | 'down' | 'up',
+		p: Point,
+		o: MouseOptions & HoverOptions = {},
+		signal?: AbortSignal,
+	): Promise<ActionReceipt> {
+		signal?.throwIfAborted();
+		this.#ensure('perform mouse action');
+		if (o.super && (action !== 'move' || this.#snapshot.modes.mouseTracking !== 'none'))
+			throw new UnsupportedModifierError(
+				`Terminal mouse reports cannot encode Super/Command (mouse tracking: ${this.#snapshot.modes.mouseTracking})`,
+			);
 		this.#point(p);
-		const wasDown = this.#mouseDown;
+		const bytes = o.super
+			? new Uint8Array()
+			: this.#engine.encodeMouse(action, p, o, action === 'down' || this.#mouseDown);
+		const receipt = await this.#write(bytes, {
+			signal,
+			submit: (operation) => operation(),
+			interaction: Object.freeze({
+				kind: action,
+				column: p.column,
+				row: p.row,
+				...(o.control && { control: true }),
+				...(o.shift && { shift: true }),
+				...(o.alt && { alt: true }),
+				...(o.super && { super: true }),
+			}),
+		});
 		if (action === 'down') this.#mouseDown = true;
 		if (action === 'up') this.#mouseDown = false;
-		const bytes = this.#engine.encodeMouse(
-			action,
-			p,
-			o,
-			action === 'up' ? wasDown : this.#mouseDown,
-		);
-		return this.#write(bytes, bytes.length > 0);
+		return receipt;
 	}
-	mouse = {
-		move: (p: Point, o?: MouseOptions) => this.#mouse('move', p, o),
-		down: (p: Point, o?: MouseOptions) => this.#mouse('down', p, o),
-		up: (p: Point, o?: MouseOptions) => this.#mouse('up', p, o),
-		click: async (p: Point, o?: MouseOptions) => {
-			await this.#mouse('down', p, o);
-			return this.#mouse('up', p, o);
-		},
-		doubleClick: async (p: Point, o?: MouseOptions) => {
-			await this.mouse.click(p, o);
-			return this.mouse.click(p, o);
-		},
-		// oxlint-disable-next-line bombshell-dev/max-params -- wraps mouse API
-		drag: async (a: Point, b: Point, o?: MouseOptions) => {
-			await this.#mouse('down', a, o);
-			await this.#mouse('move', b, o);
-			return this.#mouse('up', b, o);
-		},
-		wheel: (o: WheelOptions) => {
-			this.#point(o);
-			if (!Number.isInteger(o.deltaRows) || !Number.isInteger(o.deltaColumns ?? 0))
-				throw new CoordinateRangeError('Wheel deltas must be integers');
-			const parts: Uint8Array[] = [];
-			for (let index = 0; index < Math.abs(o.deltaRows); index++)
-				parts.push(this.#engine.encodeMouse('down', o, { button: o.deltaRows < 0 ? 4 : 5 }, false));
-			for (let index = 0; index < Math.abs(o.deltaColumns ?? 0); index++)
-				parts.push(
-					this.#engine.encodeMouse('down', o, { button: (o.deltaColumns ?? 0) < 0 ? 6 : 7 }, false),
-				);
-			const bytes = concatBytes(parts);
-			return this.#write(bytes, bytes.length > 0);
-		},
-	};
+	mouseFor(signal?: AbortSignal): PointMouse {
+		const clickOrDrag = async (
+			{ start, end }: { start: Point; end?: Point },
+			options?: MouseOptions,
+		): Promise<ActionReceipt> => {
+			this.#point(start);
+			if (end) this.#point(end);
+			await this.#mouse('down', start, options, signal);
+			try {
+				if (end) await this.#mouse('move', end, options, signal);
+			} catch (error) {
+				// Attempt release while this scope can still send input. Preserve the move failure.
+				await this.#mouse('up', start, options, signal).catch(() => undefined);
+				this.#mouseDown = false;
+				throw error;
+			}
+			try {
+				return await this.#mouse('up', end ?? start, options, signal);
+			} finally {
+				this.#mouseDown = false;
+			}
+		};
+		return {
+			move: (p, o) => this.#command(() => this.#mouse('move', p, o, signal)),
+			down: (p, o) => this.#command(() => this.#mouse('down', p, o, signal)),
+			up: (p, o) => this.#command(() => this.#mouse('up', p, o, signal)),
+			click: (p, o) => this.#command(() => clickOrDrag({ start: p }, o)),
+			doubleClick: (p, o) =>
+				this.#command(async () => {
+					await clickOrDrag({ start: p }, o);
+					return clickOrDrag({ start: p }, o);
+				}),
+			drag: (start, end, options) => this.#command(() => clickOrDrag({ start, end }, options)),
+			wheel: (point, { deltaRows = 0, deltaColumns = 0 }) =>
+				this.#command(async () => {
+					signal?.throwIfAborted();
+					this.#ensure('scroll');
+					this.#point(point);
+					if (
+						!Number.isSafeInteger(deltaRows) ||
+						!Number.isSafeInteger(deltaColumns) ||
+						(!deltaRows && !deltaColumns)
+					)
+						throw new CoordinateRangeError(
+							'Wheel deltas must be safe integers with at least one nonzero axis',
+						);
+					const parts: Uint8Array[] = [];
+					for (let index = 0; index < Math.abs(deltaRows); index++)
+						parts.push(
+							this.#engine.encodeMouse('down', point, { button: deltaRows < 0 ? 4 : 5 }, false),
+						);
+					for (let index = 0; index < Math.abs(deltaColumns); index++)
+						parts.push(
+							this.#engine.encodeMouse('down', point, { button: deltaColumns < 0 ? 6 : 7 }, false),
+						);
+					const bytes = concatBytes(parts);
+					const wheel = Object.freeze({
+						kind: 'wheel' as const,
+						column: point.column,
+						row: point.row,
+						deltaRows,
+						deltaColumns,
+					});
+					return this.#write(bytes, {
+						signal,
+						submit: (operation) => operation(),
+						interaction: wheel,
+					});
+				}),
+		};
+	}
 	process = {
 		status: () => ({ ...this.#status }),
-		signal: (signal: string, target: 'child' | 'process-group' = 'process-group') =>
-			this.#send(FrameKind.SIGNAL, { signal, target }),
-		waitForExit: async (options?: { timeoutMs?: number }) =>
-			this.#timeout(
-				this.#exitPromise,
-				options?.timeoutMs ?? this.options.assertionTimeoutMs ?? 5000,
-				() => new ProcessExitedError('Timed out waiting for process exit'),
-			),
+		signal: (
+			name: string,
+			{
+				target = 'process-group',
+				signal,
+			}: {
+				target?: 'child' | 'process-group';
+				signal?: AbortSignal;
+			},
+		) => this.#send({ kind: FrameKind.SIGNAL, value: { signal: name, target } }, signal),
+		waitForExit: (options?: { timeoutMs?: number; signal?: AbortSignal }) =>
+			this.#waitForExit(options),
 	};
-	revisions = {
-		collect: (options: RevisionCollectionOptions) => this.collectRevisions(options),
-	};
-	history = {
-		read: (query?: HistoryQuery) => this.readHistory(query),
-		findText: (text: string, options?: HistorySearchOptions) => this.findHistoryText(text, options),
-	};
+	history!: ReturnType<typeof createHistoryReader>;
 	graphics = {
 		inspectImage: async (id: number): Promise<KittyImageSnapshot | undefined> => {
 			await this.#outputPump;
@@ -522,45 +742,23 @@ export class TerminalSession implements AsyncTerminal {
 			return this.#engine.copyImageData(id);
 		},
 	};
-	getByText(text: string, options?: TextLocatorOptions) {
-		return new Locator(this, text, options);
-	}
-	region(rect: Rect): AsyncRegion {
-		this.#rect(rect);
-		return {
-			getByText: (text, options) => new Locator(this, text, options, undefined, rect),
-			snapshot: () => this.#snapshot,
-		};
-	}
-	validateRegion(r: Rect) {
-		this.#rect(r);
-	}
-	#rect(r: Rect) {
+	#rect(r: Rect): void {
 		if (!Number.isInteger(r.width) || !Number.isInteger(r.height) || r.width <= 0 || r.height <= 0)
-			this.#point({ column: -1, row: -1 });
+			throw new CoordinateRangeError(
+				`Expected positive integer dimensions, received ${r.width}×${r.height}`,
+			);
 		this.#point(r);
 		this.#point({ column: r.column + r.width - 1, row: r.row + r.height - 1 });
 	}
-	async resize(v: Viewport) {
-		const viewport = normalizeViewport(v);
-		const receipt = await this.#send(FrameKind.RESIZE, viewport);
-		this.#viewport = viewport;
-		this.#engine.resize(viewport);
-		this.#terminalHistoryGeneration++;
-		this.#publish('resize');
-		return receipt;
+	resize(v: Viewport, signal?: AbortSignal): Promise<ActionReceipt> {
+		return this.#send({ kind: FrameKind.RESIZE, value: normalizeViewport(v) }, signal);
 	}
-	async close() {
-		if (this.#closed)
-			return Object.freeze({
-				actionSequence: ++this.#action,
-				screenSequenceBefore: this.#revision,
-				acknowledgedAt: this.#engine.now(),
-				deliveredToChild: false,
-				bytesWritten: 0,
-			});
-		const before = this.#revision,
-			sequence = ++this.#action;
+	close(): Promise<void> {
+		return (this.#closePromise ??= this.#close());
+	}
+	async #close(): Promise<void> {
+		if (this.#closed) return;
+		const sequence = ++this.#action;
 		try {
 			const c = this.options.cleanup ?? {},
 				timeout = Math.max(
@@ -570,63 +768,72 @@ export class TerminalSession implements AsyncTerminal {
 						(c.postExitDrainMs ?? 1000) +
 						1000,
 				);
-			await this.#outputPump;
-			await this.#commands;
-			await this.#host.close(timeout);
-			const receipt = Object.freeze({
-				actionSequence: sequence,
-				screenSequenceBefore: before,
-				acknowledgedAt: this.#engine.now(),
-				deliveredToChild: true,
-				bytesWritten: 0,
-			});
-			this.#lastAction = receipt;
+			// Closing must interrupt blocked writes before waiting for their queue.
+			try {
+				await this.#host.close(timeout);
+			} finally {
+				await this.#outputPump;
+				await this.#commands;
+			}
 			this.#trace.add('action', { actionSequence: sequence, kind: FrameKind.CLOSE });
-			return receipt;
 		} finally {
 			this.#closed = true;
 			this.#status = { ...this.#status, state: 'closed' };
-			this.#engine.free();
 			this.#trace.add('cleanup');
 			this.#notify();
+			await this.#release();
 		}
 	}
-	async waitForChange(test: () => boolean, timeout: number) {
-		if (test()) return;
-		await new Promise<void>((resolvePromise, reject) => {
-			const off = this.subscribe(() => {
-					if (test()) {
-						clearTimeout(timer);
-						off();
-						resolvePromise();
-					} else if (this.#status.state === 'closed' || this.#status.state === 'failed') {
-						clearTimeout(timer);
-						off();
-						reject(new SessionClosedError('Session closed before condition matched'));
-					} else if (this.#status.ptyEof) {
-						clearTimeout(timer);
-						off();
-						reject(new ProcessExitedError('Process exited before condition matched'));
-					}
-				}),
-				timer = setTimeout(() => {
-					off();
-					reject(new TerminalAssertionError('timeout'));
-				}, timeout);
-		});
+	async #release(): Promise<void> {
+		const failures: unknown[] = [];
+		for (const close of [
+			() => this.#backendScope[Symbol.asyncDispose](),
+			() => this.#extensions.close(),
+		]) {
+			try {
+				await close();
+			} catch (error) {
+				failures.push(error);
+			}
+		}
+		if (failures.length === 1 && failures[0] instanceof ExtensionLifecycleError) throw failures[0];
+		if (failures.length)
+			throw new ExtensionLifecycleError('Terminal resource cleanup failed', failures);
 	}
-	// oxlint-disable-next-line bombshell-dev/max-params -- internal method
-	async #timeout<T>(p: Promise<T>, ms: number, error: () => Error): Promise<T> {
-		return new Promise<T>((r, j) => {
-			const t = setTimeout(() => j(error()), ms);
-			p.then(
-				(x) => {
-					clearTimeout(t);
-					r(x);
+
+	async #waitForExit({
+		timeoutMs,
+		signal,
+	}: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<ProcessStatus> {
+		signal?.throwIfAborted();
+		const ms = timeoutMs ?? this.options.assertionTimeoutMs ?? DEFAULT_ASSERTION_TIMEOUT_MS;
+		return new Promise<ProcessStatus>((resolveExit, reject) => {
+			const cleanup = (): void => {
+				clearTimeout(timer);
+				signal?.removeEventListener('abort', abort);
+			};
+			const abort = (): void => {
+				cleanup();
+				reject(signal!.reason);
+			};
+			const timer = setTimeout(() => {
+				cleanup();
+				reject(
+					new ProcessExitedError(
+						`Timed out waiting for process exit\n${describeScreen(this.#snapshot)}`,
+					),
+				);
+			}, ms);
+			signal?.addEventListener('abort', abort, { once: true });
+			if (signal?.aborted) abort();
+			this.#exitPromise.then(
+				(value) => {
+					cleanup();
+					resolveExit(value);
 				},
-				(e) => {
-					clearTimeout(t);
-					j(e);
+				(cause) => {
+					cleanup();
+					reject(cause);
 				},
 			);
 		});
@@ -677,11 +884,16 @@ export class TerminalSession implements AsyncTerminal {
 				.slice(0, limit),
 		);
 	}
-	async collectRevisions(options: RevisionCollectionOptions): Promise<RevisionCollection> {
+	async collectRevisions(
+		options: RevisionCollectionOptions,
+		signal?: AbortSignal,
+	): Promise<RevisionCollection> {
+		signal?.throwIfAborted();
 		const baseline = this.#baselineSequence(options.since),
-			max = options.maxRevisions ?? 1000,
 			configuredMax = this.options.history?.maxRevisions ?? 1000,
-			timeout = options.timeoutMs ?? this.options.assertionTimeoutMs ?? 5000,
+			max = options.maxRevisions ?? configuredMax,
+			timeout =
+				options.timeoutMs ?? this.options.assertionTimeoutMs ?? DEFAULT_ASSERTION_TIMEOUT_MS,
 			startedAt = this.now();
 		if (!Number.isSafeInteger(max) || max <= 0 || max > configuredMax)
 			throw new CoordinateRangeError(
@@ -689,56 +901,55 @@ export class TerminalSession implements AsyncTerminal {
 			);
 		if (!Number.isSafeInteger(timeout) || timeout < 0)
 			throw new CoordinateRangeError('timeoutMs must be nonnegative');
-		const samples = [...this.revisionsSince(baseline)].slice(0, max);
-		const complete = () => samples.some((revision) => options.until(revision.snapshot, revision));
-		if (!complete() && samples.length === max)
-			throw new HistoryEvictedError(
-				`Revision collection reached its ${max} sample limit before its predicate matched`,
-			);
-		if (!complete())
-			await new Promise<void>((resolvePromise, reject) => {
-				const finish = (timer: ReturnType<typeof setTimeout>, error?: Error) => {
+		const samples: ScreenRevision[] = [];
+		const collect = (): boolean => {
+			const since = samples.at(-1)?.sequence ?? baseline;
+			for (const revision of this.revisionsSince(since)) {
+				samples.push(revision);
+				if (options.until(revision.snapshot, revision)) return true;
+				if (samples.length === max)
+					throw new HistoryEvictedError(
+						`Revision collection reached its ${max} sample limit before its predicate matched`,
+					);
+			}
+			if (this.#status.state === 'closed' || this.#status.state === 'failed')
+				throw new SessionClosedError('Session closed during revision collection');
+			if (this.#status.ptyEof)
+				throw new ProcessExitedError('Process exited during revision collection');
+			return false;
+		};
+		if (!collect())
+			await new Promise<void>((resolveCollection, reject) => {
+				const cleanup = (): void => {
 					clearTimeout(timer);
 					off();
-					if (error) reject(error);
-					else resolvePromise();
+					signal?.removeEventListener('abort', abort);
+				};
+				const abort = (): void => {
+					cleanup();
+					reject(signal!.reason);
 				};
 				const off = this.subscribe(() => {
 					try {
-						const latest = this.revisionsSince(baseline);
-						for (const revision of latest)
-							if (!samples.some((sample) => sample.sequence === revision.sequence))
-								samples.push(revision);
-						if (samples.length > max)
-							return finish(
-								timer,
-								new HistoryEvictedError(
-									`Revision collection exceeded its ${max} sample limit before its predicate matched`,
-								),
-							);
-						if (complete()) return finish(timer);
-						if (this.#status.state === 'closed' || this.#status.state === 'failed')
-							return finish(
-								timer,
-								new SessionClosedError('Session closed during revision collection'),
-							);
-						if (this.#status.ptyEof)
-							return finish(
-								timer,
-								new ProcessExitedError('Process exited during revision collection'),
-							);
+						if (collect()) {
+							cleanup();
+							resolveCollection();
+						}
 					} catch (error) {
-						finish(timer, error instanceof Error ? error : new Error(String(error)));
+						cleanup();
+						reject(error);
 					}
 				});
-				const timer = setTimeout(
-					() =>
-						finish(
-							timer,
-							new TerminalAssertionError(`Timed out collecting revisions after ${timeout} ms`),
+				const timer = setTimeout(() => {
+					cleanup();
+					reject(
+						new TerminalAssertionError(
+							`Timed out collecting revisions after ${timeout} ms\n${describeScreen(this.#snapshot)}`,
 						),
-					timeout,
-				);
+					);
+				}, timeout);
+				signal?.addEventListener('abort', abort, { once: true });
+				if (signal?.aborted) abort();
 			});
 		return Object.freeze({
 			baselineSequence: baseline,
@@ -747,114 +958,19 @@ export class TerminalSession implements AsyncTerminal {
 			revisions: Object.freeze(samples),
 		});
 	}
-	async readHistory(query: HistoryQuery = {}): Promise<HistoryRange> {
-		const direction = query.direction ?? 'oldest-first',
-			count = query.count ?? 200,
-			start = query.start ?? 0;
-		if (!Number.isSafeInteger(start) || start < 0)
-			throw new CoordinateRangeError('history start must be nonnegative');
-		if (!Number.isSafeInteger(count) || count <= 0 || count > 1000)
-			throw new CoordinateRangeError('history count must be positive and no greater than 1000');
-		await this.#outputPump;
-		const generation = String(this.#terminalHistoryGeneration);
-		if (query.expectedGeneration !== undefined && query.expectedGeneration !== generation)
-			throw new HistoryChangedError(
-				`Terminal history changed (expected generation ${query.expectedGeneration}, current ${generation})`,
-			);
-		const predecessor = start > 0 ? this.#engine.history(start - 1, 1)[0] : undefined;
-		const rows = this.#engine.history(start, count);
-		let lines = rows.map((entry, offset) => {
-			const line = entry.line;
-			return Object.freeze({
-				index: start + offset,
-				text: line.text,
-				wrapped: line.wrapped,
-				wrapContinuation: offset > 0 ? rows[offset - 1].line.wrapped : !!predecessor?.line.wrapped,
-				kittyVirtualPlaceholder: entry.kittyVirtualPlaceholder,
-				cells: line.cells,
-			} satisfies HistoryLine);
-		});
-		if (direction === 'newest-first') lines = lines.toReversed();
-		return Object.freeze({
-			generation,
-			totalRows: this.#engine.scrollbackRows(),
-			start,
-			direction,
-			lines: Object.freeze(lines),
-		});
-	}
-	async findHistoryText(
-		text: string,
-		options: HistorySearchOptions = {},
-	): Promise<readonly HistoryMatch[]> {
-		if (!text.length) throw new CoordinateRangeError('history search text must be nonempty');
-		const maxRows = options.maxRows ?? 1000,
-			limit = options.limit ?? 20;
-		if (!Number.isSafeInteger(maxRows) || maxRows <= 0 || maxRows > 10_000)
-			throw new CoordinateRangeError('history maxRows must be positive and no greater than 10000');
-		if (!Number.isSafeInteger(limit) || limit <= 0 || limit > 1000)
-			throw new CoordinateRangeError(
-				'history result limit must be positive and no greater than 1000',
-			);
-		const start = options.start ?? 0;
-		if (!Number.isSafeInteger(start) || start < 0)
-			throw new CoordinateRangeError('history start must be nonnegative');
-		let lines: HistoryLine[] = [];
-		let generation = options.expectedGeneration;
-		for (let offset = start; offset < start + maxRows; offset += 1000) {
-			const page = await this.readHistory({
-				direction: 'oldest-first',
-				start: offset,
-				count: Math.min(1000, start + maxRows - offset),
-				expectedGeneration: generation,
-			});
-			generation ??= page.generation;
-			lines.push(...page.lines);
-			if (page.lines.length < 1000) break;
-		}
-		if (options.direction === 'newest-first') lines = lines.toReversed();
-		const results: HistoryMatch[] = [];
-		for (const line of lines) {
-			let textOffset = 0;
-			const segments = line.cells
-				.filter((cell) => !cell.continuation)
-				.map((cell) => {
-					const segmentStart = textOffset;
-					textOffset += (cell.style.invisible ? ' ' : cell.text || ' ').length;
-					return { cell, start: segmentStart, end: textOffset };
-				});
-			let matchAt = 0;
-			while (results.length < limit && (matchAt = line.text.indexOf(text, matchAt)) >= 0) {
-				const first = segments.find((segment) => matchAt < segment.end) ?? segments.at(-1);
-				const last =
-					[...segments].toReversed().find((segment) => matchAt + text.length > segment.start) ??
-					first;
-				const column = first?.cell.column ?? 0,
-					endColumn = last ? last.cell.column + Math.max(1, last.cell.width) : column + 1;
-				results.push(
-					Object.freeze({
-						lineIndex: line.index,
-						text,
-						range: {
-							column,
-							row: line.index,
-							width: Math.max(1, endColumn - column),
-							height: 1,
-						},
-						line,
-					}),
-				);
-				matchAt += Math.max(1, text.length);
-			}
-			if (results.length === limit) break;
-		}
-		return Object.freeze(results);
-	}
 	screen: ScreenReader = {
 		current: () => this.#snapshot,
 		getCell: (p: Point) => {
 			this.#point(p);
 			return this.#snapshot.lines[p.row].cells[p.column];
+		},
+		getCells: (r: Rect) => {
+			this.#rect(r);
+			return Object.freeze(
+				this.#snapshot.lines
+					.slice(r.row, r.row + r.height)
+					.flatMap((line) => line.cells.slice(r.column, r.column + r.width)),
+			);
 		},
 		getText: (r?: Rect) => {
 			if (!r) return this.#snapshot.lines.map((l) => l.text).join('\n');
@@ -881,121 +997,14 @@ export class TerminalSession implements AsyncTerminal {
 				for (let c = 0; c < this.#snapshot.lines[r].cells.length; c++) {
 					const a = old.lines[r]?.cells[c],
 						b = this.#snapshot.lines[r].cells[c];
-					if (a && JSON.stringify(a) !== JSON.stringify(b))
+					if (a && !isDeepStrictEqual(a, b))
 						out.push({ point: { column: c, row: r }, before: a, after: b });
 				}
 			return out;
 		},
 		revisions: (query) => this.revisionRange(query),
 		getKittyImage: (id: number): KittyImageSnapshot | undefined => this.#engine.cachedImage(id),
-		rawOutput: () => {
-			const n = this.#raw.reduce((s, b) => s + b.length, 0),
-				out = new Uint8Array(n);
-			let p = 0;
-			for (const b of this.#raw) {
-				out.set(b, p);
-				p += b.length;
-			}
-			return out;
-		},
-		scrollback: () => [],
+		rawOutput: () => concatBytes(this.#raw),
 		clipboard: () => this.#engine.clipboard(),
 	};
-}
-/** Text locator that finds matching strings in the terminal viewport. */
-export class Locator implements AsyncLocator {
-	// oxlint-disable-next-line bombshell-dev/max-params -- public API
-	constructor(
-		readonly session: TerminalSession,
-		readonly query: string,
-		readonly options: TextLocatorOptions = {},
-		readonly index?: number,
-		readonly bounds?: Rect,
-	) {}
-	nth(index: number): Locator {
-		if (!Number.isInteger(index) || index < 0)
-			throw new CoordinateRangeError('nth index must be nonnegative');
-		return new Locator(this.session, this.query, this.options, index, this.bounds);
-	}
-	region(rect: Rect): Locator {
-		this.session.validateRegion(rect);
-		return new Locator(this.session, this.query, this.options, this.index, rect);
-	}
-	matches(): readonly LocatorMatch[] {
-		const s = this.session.screen.current(),
-			out: LocatorMatch[] = [];
-		for (const line of s.lines) {
-			if (
-				this.bounds &&
-				(line.row < this.bounds.row || line.row >= this.bounds.row + this.bounds.height)
-			)
-				continue;
-			const start = this.bounds?.column ?? 0,
-				end = this.bounds ? this.bounds.column + this.bounds.width : s.viewport.columns,
-				segments: Array<{ start: number; end: number; cell: ScreenCell }> = [];
-			let row = '';
-			for (const cell of line.cells.slice(start, end)) {
-				if (cell.continuation) continue;
-				const text = cell.style.invisible ? ' ' : cell.text || ' ',
-					offset = row.length;
-				row += text;
-				segments.push({ start: offset, end: row.length, cell });
-			}
-			const rangeFor = (from: number, to: number): Rect => {
-				const first = segments.find((segment) => from < segment.end) ?? segments.at(-1),
-					last = [...segments].toReversed().find((segment) => to > segment.start) ?? first,
-					column = first?.cell.column ?? start,
-					lastEnd = last ? last.cell.column + Math.max(1, last.cell.width) : column + 1;
-				return { column, row: line.row, width: Math.max(1, lastEnd - column), height: 1 };
-			};
-			if (this.options.exact) {
-				const trimmed = row.replace(/ +$/g, '');
-				if (trimmed === this.query)
-					out.push({
-						text: trimmed,
-						rowText: row,
-						range: rangeFor(0, trimmed.length),
-					});
-			} else {
-				let at = 0;
-				while (this.query.length && (at = row.indexOf(this.query, at)) >= 0) {
-					out.push({
-						text: this.query,
-						rowText: row,
-						range: rangeFor(at, at + this.query.length),
-					});
-					at += Math.max(1, this.query.length);
-				}
-			}
-		}
-		const chosen = this.index === undefined ? out : out[this.index] ? [out[this.index]] : [];
-		return Object.freeze(chosen);
-	}
-	async unique(timeout = this.session.options.assertionTimeoutMs ?? 5000) {
-		const get = () => this.matches();
-		let m = get();
-		if (m.length > 1)
-			throw new StrictLocatorError(
-				`Locator ${JSON.stringify(this.query)} matched ${m.length} ranges: ${m.map((x) => JSON.stringify(x.range)).join(', ')}`,
-			);
-		if (!m.length) {
-			await this.session.waitForChange(() => {
-				m = get();
-				if (m.length > 1)
-					throw new StrictLocatorError(
-						`Locator ${JSON.stringify(this.query)} matched multiple ranges`,
-					);
-				return m.length === 1;
-			}, timeout);
-		}
-		return m[0];
-	}
-	async click(options?: MouseOptions) {
-		const m = await this.unique(),
-			p = {
-				column: Math.floor((m.range.column + m.range.column + m.range.width - 1) / 2),
-				row: Math.floor((m.range.row + m.range.row + m.range.height - 1) / 2),
-			};
-		return this.session.mouse.click(p, options);
-	}
 }

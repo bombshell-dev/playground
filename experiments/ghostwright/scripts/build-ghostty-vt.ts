@@ -1,10 +1,12 @@
+import { fileURLToPath } from 'node:url';
 import { $ } from 'bun';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { existsSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { GhostwrightError } from '../src/errors.ts';
 
-const root = new URL('..', import.meta.url).pathname,
+const root = fileURLToPath(new URL('..', import.meta.url)),
 	source = `${root}/.cache/ghostty`,
 	lock = JSON.parse(await readFile(`${root}/ghostty.lock.json`, 'utf8'));
 if (!existsSync(source))
@@ -26,10 +28,7 @@ if (zig !== lock.zigVersion)
 		code: 'GW_ZIG_VERSION',
 		message: `Ghostwright artifact build requires Zig ${lock.zigVersion}, found ${zig}`,
 	});
-const patch = `${root}/patches/0001-freestanding-kitty-direct-only.patch`;
-await $`git -C ${source} reset --hard ${lock.ghostty.commit}`;
-await $`git -C ${source} apply --check ${patch}`;
-await $`git -C ${source} apply ${patch}`;
+const patch = `${root}/${lock.graphics.freestandingPatch}`;
 const patchSha256 = createHash('sha256')
 	.update(await readFile(patch))
 	.digest('hex');
@@ -38,7 +37,13 @@ if (lock.graphics?.freestandingPatchSha256 !== patchSha256)
 		code: 'GW_PATCH_CHECKSUM',
 		message: 'Ghostwright freestanding Kitty patch checksum mismatch',
 	});
-await $`cd ${source} && zig build -Demit-lib-vt -Dtarget=wasm32-freestanding -Doptimize=ReleaseSmall`;
-// artifacts/ is gitignored, so it does not exist in a clean clone.
-await $`mkdir -p ${root}/artifacts`;
-await $`cp ${source}/zig-out/bin/ghostty-vt.wasm ${root}/artifacts/ghostty-vt.wasm`;
+const work = await mkdtemp(`${tmpdir()}/ghostwright-vt-`);
+try {
+	await $`git -C ${source} archive ${lock.ghostty.commit} | tar -x -C ${work}`;
+	await $`cd ${work} && git apply ${patch}`;
+	await $`cd ${work} && zig build -j2 --pkg-dir ${source}/zig-pkg --cache-dir ${source}/.zig-cache ${lock.buildFlags}`;
+	await $`mkdir -p ${root}/artifacts`;
+	await $`cp ${work}/zig-out/bin/ghostty-vt.wasm ${root}/artifacts/ghostty-vt.wasm`;
+} finally {
+	await rm(work, { recursive: true, force: true });
+}

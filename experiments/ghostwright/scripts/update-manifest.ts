@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { terminfoEntries } from '../src/assets.ts';
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
@@ -46,10 +47,10 @@ await writeFile(lockUrl, JSON.stringify(lock, null, '\t') + '\n');
 for (let dir = new URL('./', lockUrl); ; dir = new URL('../', dir)) {
 	const bsh = new URL('node_modules/.bin/bsh', dir);
 	if (existsSync(bsh)) {
-		spawnSync(bsh.pathname, ['format', lockUrl.pathname], { stdio: 'ignore' });
+		spawnSync(fileURLToPath(bsh), ['format', fileURLToPath(lockUrl)], { stdio: 'ignore' });
 		break;
 	}
-	if (dir.pathname === '/') break;
+	if (new URL('../', dir).href === dir.href) break;
 }
 
 console.info(

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { join } from 'node:path';
 import { run } from 'effection';
-import { expectTerminal, withTerminal } from '../../src/index.ts';
+import { withTerminal } from 'ghostwright/effection';
 
 test('interactive bash restores its screen after vi exits with Effection', async () => {
 	const directory = await mkdtemp(join(tmpdir(), 'ghostwright-bash-vi-')),
@@ -29,21 +29,22 @@ test('interactive bash restores its screen after vi exits with Effection', async
 					trace: 'off',
 				},
 				function* (terminal) {
-					yield* expectTerminal(terminal).toSatisfy(
-						(snapshot) => snapshot.lines.some((line) => line.text.includes('GHOSTWRIGHT_PROMPT> ')),
-						{ timeoutMs: 5_000, settleMs: 100 },
-					);
+					yield* terminal.screen.findAllByText('GHOSTWRIGHT_PROMPT> ', {
+						timeoutMs: 5_000,
+						settleMs: 100,
+					});
 
 					yield* terminal.keyboard.type('echo hello world');
 					yield* terminal.keyboard.press('Enter');
-					yield* expectTerminal(terminal).toSatisfy(
-						(snapshot) => snapshot.lines.some((line) => line.text.trim() === 'hello world'),
-						{ timeoutMs: 5_000, settleMs: 100 },
-					);
+					yield* terminal.screen.findByText('hello world', {
+						exact: true,
+						timeoutMs: 5_000,
+						settleMs: 100,
+					});
 
 					yield* terminal.keyboard.type(`vi ${fixture}`);
 					yield* terminal.keyboard.press('Enter');
-					yield* expectTerminal(terminal.getByText('GHOSTWRIGHT_VI_MARKER')).toBePresent({
+					yield* terminal.screen.findByText('GHOSTWRIGHT_VI_MARKER', {
 						timeoutMs: 5_000,
 					});
 					expect(terminal.screen.current().activeBuffer).toBe('alternate');
@@ -52,15 +53,16 @@ test('interactive bash restores its screen after vi exits with Effection', async
 					yield* terminal.keyboard.type(':q!');
 					yield* terminal.keyboard.press('Enter');
 
-					yield* expectTerminal(terminal).toSatisfy(
-						(snapshot) => snapshot.lines.some((line) => line.text.includes('GHOSTWRIGHT_PROMPT> ')),
-						{ timeoutMs: 5_000, settleMs: 100 },
-					);
+					yield* terminal.screen.findAllByText('GHOSTWRIGHT_PROMPT> ', {
+						timeoutMs: 5_000,
+						settleMs: 100,
+					});
 					expect(terminal.screen.current().activeBuffer).toBe('primary');
-					yield* expectTerminal(terminal).toSatisfy(
-						(snapshot) => snapshot.lines.some((line) => line.text.trim() === 'hello world'),
-						{ timeoutMs: 5_000, settleMs: 100 },
-					);
+					yield* terminal.screen.findByText('hello world', {
+						exact: true,
+						timeoutMs: 5_000,
+						settleMs: 100,
+					});
 
 					yield* terminal.keyboard.type('exit');
 					yield* terminal.keyboard.press('Enter');

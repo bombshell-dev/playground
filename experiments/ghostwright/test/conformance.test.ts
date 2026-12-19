@@ -1,10 +1,8 @@
 import { expect, test } from 'bun:test';
-import {
-	expectTerminal,
-	LaunchError,
-	ReservedEnvironmentError,
-	withTerminalAsync,
-} from '../src/index.ts';
+import pkg from '../package.json' with { type: 'json' };
+import lock from '../ghostty.lock.json' with { type: 'json' };
+import { LaunchError, ReservedEnvironmentError } from '../src/errors.ts';
+import { withTerminal } from '../src/index.ts';
 
 const node = process.execPath;
 
@@ -13,7 +11,7 @@ function evalArgs(source: string): string[] {
 }
 
 test('profile, TTY descriptors, geometry, styles, Unicode, and clipboard use Ghostty state', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: evalArgs(`
@@ -56,7 +54,7 @@ test('profile, TTY descriptors, geometry, styles, Unicode, and clipboard use Gho
 });
 
 test('Ghostty effects answer DA, size, color-scheme, ENQ, and XTVERSION queries', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: evalArgs(`
@@ -82,7 +80,9 @@ test('Ghostty effects answer DA, size, color-scheme, ENQ, and XTVERSION queries'
 			expect(text).toContain(Buffer.from('ghostwright').toString('hex'));
 			expect(text).toContain(Buffer.from('\x1b[?62;22c').toString('hex'));
 			expect(text).toContain(
-				Buffer.from('ghostwright/0.1.0 libghostty-vt/f8041e849b36').toString('hex'),
+				Buffer.from(
+					`ghostwright/${pkg.version} libghostty-vt/${lock.ghostty.commit.slice(0, 12)}`,
+				).toString('hex'),
 			);
 			expect(text).toContain(Buffer.from('\x1b[8;10;80t').toString('hex'));
 			expect(text).toContain(Buffer.from('\x1b[?997;1n').toString('hex'));
@@ -91,7 +91,7 @@ test('Ghostty effects answer DA, size, color-scheme, ENQ, and XTVERSION queries'
 });
 
 test('mode-aware keyboard, paste, focus, mouse, and large raw input are acknowledged', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: evalArgs(`
@@ -112,15 +112,15 @@ test('mode-aware keyboard, paste, focus, mouse, and large raw input are acknowle
 			trace: 'off',
 		},
 		async (terminal) => {
-			await expectTerminal(terminal.getByText('READY')).toBePresent();
+			await terminal.screen.findByText('READY');
 			const receipts = [
 				await terminal.keyboard.press('ArrowUp'),
 				await terminal.keyboard.focus('in'),
 				await terminal.keyboard.paste('paste'),
-				await terminal.mouse.move({ column: 2, row: 3 }),
+				await terminal.mouse.hover({ column: 2, row: 3 }),
 				await terminal.keyboard.write(new Uint8Array(70_000)),
 			];
-			expect(receipts.every((receipt) => receipt.deliveredToChild)).toBe(true);
+			expect(receipts.every((receipt) => receipt.bytesWritten > 0)).toBe(true);
 			expect(receipts.at(-1)?.bytesWritten).toBe(70_000);
 			await terminal.process.waitForExit({ timeoutMs: 2_000 });
 			const expectedPrefix = Buffer.from(
@@ -134,17 +134,17 @@ test('mode-aware keyboard, paste, focus, mouse, and large raw input are acknowle
 
 test('reserved profile environment and exec failures are typed', async () => {
 	await expect(
-		withTerminalAsync({ command: node, env: { TERM: 'bad' }, trace: 'off' }, async () => undefined),
+		withTerminal({ command: node, env: { TERM: 'bad' }, trace: 'off' }, async () => undefined),
 	).rejects.toBeInstanceOf(ReservedEnvironmentError);
 	await expect(
-		withTerminalAsync({ command: '/definitely/missing', trace: 'off' }, async () => undefined),
+		withTerminal({ command: '/definitely/missing', trace: 'off' }, async () => undefined),
 	).rejects.toBeInstanceOf(LaunchError);
 });
 
 test('parallel sessions own isolated WASM and PTY state', async () => {
 	const values = await Promise.all(
 		Array.from({ length: 8 }, (_, index) =>
-			withTerminalAsync(
+			withTerminal(
 				{
 					command: node,
 					args: evalArgs(`process.stdout.write("session-${index}")`),
