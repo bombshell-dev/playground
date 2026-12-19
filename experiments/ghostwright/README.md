@@ -10,20 +10,24 @@
 
 ## Run your first test
 
-Download **ghostwright-preview** from a trusted [Ghostwright workflow run](https://github.com/bombshell-dev/playground/actions/workflows/ghostwright.yml).
-Extract the archive into an empty directory. With Node 24 and npm, run
+With Node 24, install the latest [GitHub preview](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview)
+and run the bundled example from your project directory.
 
 ```sh
-npm install --save-dev ./ghostwright.tgz
-node --test first-test.mjs
+npm install -D https://github.com/bombshell-dev/playground/releases/download/ghostwright-preview/ghostwright.tgz
+node node_modules/ghostwright/examples/first-test.mjs
 ```
 
 The [example](examples/first-test.mjs) connects a readline prompt to Ghostwright,
-types a name, presses Enter and checks the greeting. Edit the expected name
-to see the failed query and the numbered terminal rows.
+types a name, presses Enter and checks the greeting. Copy it into your project
+to try a different assertion. Import from `ghostwright` in your tests.
 
-Use the local archive because the unscoped name on npm belongs to another
-project. The archive includes Ghostty's WASM engine for in-process tests.
+The unscoped npm name belongs to another project. Use the GitHub URL with
+`npm install -D` or `pnpm add -D`. For a shared project, copy the **commit-pinned
+install command** from the [preview release notes](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview).
+The moving preview URL can change and invalidate an existing lockfile.
+
+The archive includes Ghostty's WASM engine for in-process tests.
 The workflow tests this same archive on Linux x64, Windows x64, and both
 Apple Silicon and Intel Macs. It bundles PTY hosts for Linux x64 and both
 Mac architectures. On Windows use `createTerminal()` and `appIO`. Launching

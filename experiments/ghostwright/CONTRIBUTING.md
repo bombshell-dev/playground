@@ -4,10 +4,14 @@ Run these commands from `experiments/ghostwright` after installing the Playgroun
 
 ## Try the packaged example
 
-Download the `ghostwright-preview` artifact from a trusted Ghostwright run
-and follow the [quickstart](README.md#run-your-first-test). This path only
-needs Node 24 and npm. To run the package checks as well, use
-`node --test first-test.mjs runtime-smoke.mjs` after installing the archive.
+Follow the [quickstart](README.md#run-your-first-test) for the latest public
+preview. To test a specific CI run, download its `ghostwright-preview`
+artifact and extract it into an empty directory. With Node 24, run
+
+```sh
+npm install -D ./ghostwright.tgz
+node --test first-test.mjs runtime-smoke.mjs
+```
 
 GitHub Actions builds the Apple Silicon and Intel PTY hosts on macOS.
 Linux restores their executable permissions, builds the Linux x64 host
@@ -17,6 +21,19 @@ repository checkout. All runners test the readline example, mouse input,
 styled queries, resize and recording replay. Linux and both macOS runners
 also launch real PTY commands. Windows skips the two PTY tests until
 there is a ConPTY host.
+
+## Publish a GitHub preview
+
+In **Actions → Ghostwright → Run workflow**, select the default branch
+and check **Publish this build**. Pull requests and unchecked runs only
+produce the temporary Actions artifact.
+
+After every platform passes, the publishing job uploads the tested
+`ghostwright.tgz` to two GitHub prereleases. `ghostwright-<full commit SHA>`
+pins the archive for reproducible installs. `ghostwright-preview` follows the
+most recently published build. Its release notes link to the test run and
+include the pinned install command and SHA-256 digest. A retry refuses to
+overwrite a pinned archive with different bytes.
 
 ## Build from source
 
@@ -61,8 +78,7 @@ To try just the two introductory examples, run `bun test examples/in-process/the
 After setup, run `pnpm pack:preview` with Node 24 on your PATH. This
 verifies the artifacts, builds the package and tests a fresh install
 outside the workspace. Copy the files from `.cache/preview/` to a new
-directory and run the
-[quickstart](README.md#run-your-first-test).
+directory and run the [packaged example](#try-the-packaged-example).
 
 A local build includes the host for your machine. The verifier checks executable formats and architectures, checksums, protocol markers, WASM exports, ABI layouts and graphics capability. `pnpm verify:release` additionally requires every target listed in the lockfile. Run the host contract and runtime smoke test on each target to check behavior.
 
