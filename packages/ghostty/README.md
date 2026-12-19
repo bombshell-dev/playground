@@ -108,7 +108,10 @@ numbers, hyphens or underscores. Names differing only in case collide.
 A duplicate fails before it can replace another assertion's files, including
 during `-u`. Each OS and CPU architecture gets a separate
 PNG in `__screenshots__/<test file>/`. Keep fonts and renderer versions
-consistent. Matching is exact across all four RGBA channels.
+consistent. Matching is exact by default. The TTY hyperlink test uses
+`{ rgbTolerance: 1 }` because Mesa can round antialiased text differently
+across runners. This allows one level of difference per RGB channel on a
+0–255 scale. Alpha and image dimensions must still match exactly.
 
 Vitest's snapshot update mode controls the files. A normal local run creates
 missing baselines. CI fails on a missing baseline. To accept an intentional

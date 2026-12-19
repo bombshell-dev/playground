@@ -73,7 +73,7 @@ checks this effect against a [Linux x64 baseline](test/__screenshots__/ghostty.t
 
 ```ts
 await mouse.hover(link, modifier);
-await expect(screen).toMatchScreenshot('hovered-link');
+await expect(screen).toMatchScreenshot('hovered-link', { rgbTolerance: 1 });
 ```
 
 After [building the optional renderer](../ghostty/README.md), run

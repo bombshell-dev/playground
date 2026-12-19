@@ -62,6 +62,25 @@ test('a changed pixel produces a diff and only an explicit update replaces it', 
 	await expect(readdir(evidence)).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+test('RGB rounding is opt-in and never masks an alpha change', async () => {
+	const { snapshot, baseline } = await fixture();
+	await matchScreenshot({ ...snapshot, update: 'new' });
+	const compare = (rgba: number[], rgbTolerance?: number): Promise<string | undefined> =>
+		matchScreenshot({
+			...snapshot,
+			actual: png(Buffer.from([...rgba, 0, 0, 0, 255]), { width: 2, height: 1 }),
+			rgbTolerance,
+		});
+
+	expect(await compare([254, 0, 0, 255])).toContain('1 of 2 pixels changed');
+	expect(await compare([254, 1, 1, 255], 1)).toBeUndefined();
+	expect(await compare([255, 0, 2, 255], 1)).toContain('1 of 2 pixels changed');
+	expect(await compare([255, 0, 0, 254], 1)).toContain('1 of 2 pixels changed');
+	expect(await readFile(baseline)).toEqual(red);
+	for (const value of [Number.NaN, -1, 0.5, 256])
+		await expect(compare([255, 0, 0, 255], value)).rejects.toThrow('rgbTolerance');
+});
+
 test('PNG re-encoding is harmless and a resize reports both dimensions', async () => {
 	const { snapshot } = await fixture();
 	await matchScreenshot({ ...snapshot, update: 'new' });

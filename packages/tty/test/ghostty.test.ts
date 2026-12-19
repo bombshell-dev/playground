@@ -36,7 +36,8 @@ native('replay a hyperlink after the app exits, including hover with no app inpu
 		draw('https://example.com/docs');
 		await mouse.hover(link);
 		await mouse.hover(link, modifier);
-		await expect(screen).toMatchScreenshot('hovered-link');
+		// Mesa can round antialiased glyph edges one RGB level differently across runners.
+		await expect(screen).toMatchScreenshot('hovered-link', { rgbTolerance: 1 });
 		live = await screenshot(recorder.snapshot());
 		await mouse.hover(textLocator('now'), modifier);
 		await mouse.hover(link, modifier);

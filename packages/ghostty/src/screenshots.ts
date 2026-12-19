@@ -14,6 +14,7 @@ interface Snapshot {
 	update: 'all' | 'new' | 'none';
 	recording: Recording;
 	actual: Buffer;
+	rgbTolerance?: number;
 	pointer?: PointerCapture;
 }
 
@@ -58,7 +59,7 @@ export function claimScreenshot(
 /** Compare decoded RGBA channels, ignoring PNG filters, metadata and compression. */
 function difference(
 	expected: Buffer,
-	actual: Buffer,
+	{ actual, rgbTolerance = 0 }: Pick<Snapshot, 'actual' | 'rgbTolerance'>,
 ): { message: string; diff?: Buffer } | undefined {
 	const before = PNG.sync.read(expected);
 	const after = PNG.sync.read(actual);
@@ -70,7 +71,12 @@ function difference(
 	const pixels = Buffer.alloc(after.data.length);
 	let changed = 0;
 	for (let i = 0; i < pixels.length; i += 4) {
-		if (before.data.readUInt32BE(i) !== after.data.readUInt32BE(i)) {
+		if (
+			Math.abs(before.data[i]! - after.data[i]!) > rgbTolerance ||
+			Math.abs(before.data[i + 1]! - after.data[i + 1]!) > rgbTolerance ||
+			Math.abs(before.data[i + 2]! - after.data[i + 2]!) > rgbTolerance ||
+			before.data[i + 3] !== after.data[i + 3]
+		) {
 			pixels.writeUInt32BE(0xff2682ff, i);
 			changed++;
 		} else {
@@ -79,6 +85,7 @@ function difference(
 			pixels[i + 3] = 255;
 		}
 	}
+	if (!changed) return;
 	return {
 		message: `${changed} of ${width * height} pixels changed`,
 		diff: png(pixels, { width, height }),
@@ -95,14 +102,16 @@ async function readBaseline(path: string): Promise<Buffer | undefined> {
 
 /** Apply the runner’s snapshot policy and preserve evidence for a failed comparison. */
 export async function matchScreenshot(snapshot: Snapshot): Promise<string | undefined> {
-	const { name, testPath, actual, recording, update, pointer } = snapshot;
+	const { name, testPath, actual, recording, update, pointer, rgbTolerance = 0 } = snapshot;
+	if (!Number.isInteger(rgbTolerance) || rgbTolerance < 0 || rgbTolerance > 255)
+		throw new InvalidOptionsError('rgbTolerance must be an integer between 0 and 255');
 	validateName(name);
 	const key = join(basename(testPath), `${name}.${process.platform}-${process.arch}`);
 	const baseline = join(dirname(testPath), '__screenshots__', key + '.png');
 	const metadata = join(dirname(testPath), '__screenshots__', key + '.json');
 	const evidence = join(dirname(testPath), '.ghostwright', 'screenshots', key);
 	const expected = await readBaseline(baseline);
-	const mismatch = expected ? difference(expected, actual) : { message: 'Missing screenshot' };
+	const mismatch = expected ? difference(expected, snapshot) : { message: 'Missing screenshot' };
 
 	// A retry must never show files from an earlier attempt.
 	await rm(evidence, { recursive: true, force: true });

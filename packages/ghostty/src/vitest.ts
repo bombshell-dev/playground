@@ -10,6 +10,11 @@ import { expect } from 'vitest';
 import { screenshot, type RenderOptions } from './index.ts';
 import { claimScreenshot, matchScreenshot } from './screenshots.ts';
 
+interface ScreenshotOptions extends RenderOptions {
+	/** Maximum difference per RGB channel, in 8-bit levels. Defaults to exact matching. */
+	rgbTolerance?: number;
+}
+
 async function finalScreen(recording: Recording): Promise<ScreenSnapshot> {
 	const frames = replayRecording(recording);
 	let result = await frames.next();
@@ -21,7 +26,7 @@ expect.extend({
 	async toMatchScreenshot(
 		received: ScreenReader | Recording,
 		name: string,
-		options?: RenderOptions,
+		options?: ScreenshotOptions,
 	) {
 		if (this.isNot) throw new InvalidOptionsError('Screenshot assertions cannot be negated');
 		if (!this.testPath) throw new InvalidOptionsError('Screenshot assertions require a test file');
@@ -45,6 +50,7 @@ expect.extend({
 			update: this.snapshotState.snapshotUpdateState,
 			recording,
 			actual,
+			rgbTolerance: options?.rgbTolerance,
 			pointer: options?.pointer
 				? {
 						frame: frame ?? (() => finalScreen(recording)),
@@ -59,6 +65,6 @@ expect.extend({
 declare module 'vitest' {
 	interface Assertion<T> {
 		/** Compare a live screen or saved recording to a platform-specific Ghostty PNG. */
-		toMatchScreenshot(name: string, options?: RenderOptions): Promise<void>;
+		toMatchScreenshot(name: string, options?: ScreenshotOptions): Promise<void>;
 	}
 }
