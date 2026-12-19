@@ -4,10 +4,10 @@ Ghostwright failures are designed for coding agents to diagnose from the thrown 
 
 ## Default behavior
 
-The default trace policy is `retain-on-failure`:
+PTY sessions default to `retain-on-failure`. Use the [Vitest fixture](test-runners.md) or the callback form so Ghostwright sees test failures before cleanup.
 
 ```ts
-await withTerminalAsync(
+await withTerminal(
 	{
 		command: 'my-cli',
 		name: 'save-flow',
@@ -36,22 +36,7 @@ Use `trace: "on"` to retain successful sessions or `trace: "off"` for sensitive/
 
 ## Read the thrown diagnostic first
 
-An assertion diagnostic includes:
-
-- Expected condition
-- Timeout and settle configuration
-- Current viewport and active buffer
-- Cursor position and state
-- Relevant terminal modes
-- Process state and PTY EOF state
-- Recent actions
-- Changed rows
-- Retained history range
-- Closest visible text candidates
-- Screen text with zero-based rulers
-- Artifact path, when retained
-
-Do not start by increasing the timeout. First classify the failure.
+A `GW_WAIT_TIMEOUT` message includes the deadline, the last failed check, and the current screen. Inspect `error.cause` for the original assertion or query error. A strict query shows up to five matches with zero-based rows, columns and sizes. Runner matchers report the expected value, region bounds, and received evidence. If the test uses a PTY with tracing enabled, inspect the attached artifact path before increasing a timeout.
 
 ## Artifact layout
 
@@ -103,7 +88,7 @@ This binary blob contains retained PTY output and nonredacted input referenced b
 Use metadata to verify reproduction inputs:
 
 - Ghostwright and artifact versions
-- Ghostty commit and WASM checksum
+- Backend name and version. For Ghostty, compare `backend.version` with the WASM SHA-256 in `ghostty.lock.json` to identify the pinned source commit
 - PTY-host protocol and checksum
 - Runtime, OS, and architecture
 - Command and arguments
@@ -120,14 +105,14 @@ Environment values and the complete inherited environment are not serialized.
 The query matched more than one visible range. Read the candidate ranges and disambiguate:
 
 ```ts
-terminal.getByText('Open').nth(1);
+terminal.screen.getBy(textLocator('Open').nth(1));
 
-terminal.getByText('Open').region({ column: 40, row: 0, width: 40, height: 24 });
+terminal.screen.getByText('Open', { within: { column: 40, row: 0, width: 40, height: 24 } });
 ```
 
 Do not choose an arbitrary duplicate implicitly.
 
-### `TerminalAssertionError`
+### `GW_WAIT_TIMEOUT`
 
 The condition did not converge before timeout. Check:
 
@@ -137,11 +122,11 @@ The condition did not converge before timeout. Check:
 4. Did visual changes continuously restart settlement?
 5. Was the application waiting for input or a terminal response?
 
-Use `toHaveShown` instead of `toBeStable` when the state is intentionally fleeting.
+For transient states use `revisions.collect({ since, until })` or start a capture before the action.
 
 ### `ProcessExitedError`
 
-The direct child exited and final PTY drain completed before the condition could become true. Inspect exit code/signal, final screen, and event order. A process exit is not reported until final output has been evaluated.
+A process-specific wait expired, or a capture or action reached EOF before its condition matched. Generic `waitFor` and `findBy` calls keep retrying until their deadlines. Inspect exit code/signal, final screen, and event order. A process exit is not reported until final output has been evaluated.
 
 ### `HistoryEvictedError`
 

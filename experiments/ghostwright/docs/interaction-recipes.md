@@ -1,11 +1,26 @@
 # Interaction recipes
 
-These recipes use the async API. With Effection, replace `await` with `yield*` and `withTerminalAsync` with `withTerminal`; operation names and semantics remain the same.
+These recipes use the async API. With Effection, import `withTerminal` from `ghostwright/effection` and replace `await` with `yield*`; operation names and semantics remain the same.
+
+## Start with streams
+
+Pass `terminal.appIO` to an application that accepts Node streams. The [theme picker](../examples/in-process/theme.test.ts) exercises this path without a subprocess. Pass the app a fresh pair of streams for every test.
+
+```ts
+import { createTerminal } from 'ghostwright';
+import { chooseTheme } from './theme.ts';
+
+await using terminal = await createTerminal();
+terminal.run(() => chooseTheme(terminal.appIO));
+await terminal.screen.findByText('Midnight', { style: { bold: true } });
+await terminal.keyboard.press('Enter');
+await terminal.screen.findByText('Applied Midnight');
+```
 
 ## Launch an interactive command
 
 ```ts
-await withTerminalAsync(
+await withTerminal(
 	{
 		command: 'my-cli',
 		args: ['--interactive'],
@@ -14,7 +29,7 @@ await withTerminalAsync(
 		viewport: { columns: 80, rows: 24 },
 	},
 	async (terminal) => {
-		await expectTerminal(terminal.getByText('Ready')).toBePresent();
+		await terminal.screen.findByText('Ready');
 	},
 );
 ```
@@ -24,10 +39,10 @@ The callback owns the session. Normal return, throw, assertion failure, and canc
 ## Type into a canonical shell prompt
 
 ```ts
-await expectTerminal(terminal.getByText('Name: ')).toBePresent();
+await terminal.screen.findByText('Name: ');
 await terminal.keyboard.type('Ada');
 await terminal.keyboard.press('Enter');
-await expectTerminal(terminal.getByText('Hello, Ada!')).toBeStable();
+await terminal.screen.findByText('Hello, Ada!', { settleMs: 100 });
 ```
 
 `keyboard.type()` sends user key input without an implicit delay. `Enter` is a separate key action.
@@ -39,6 +54,18 @@ await terminal.keyboard.press({ key: 'c', control: true });
 await terminal.keyboard.press({ key: 'Tab', shift: true });
 await terminal.keyboard.press({ key: 'x', alt: true });
 ```
+
+The equivalent string form is also accepted:
+
+```ts
+await terminal.keyboard.press('Ctrl+c');
+await terminal.keyboard.press('Shift+Tab');
+await terminal.keyboard.press('Alt+x');
+```
+
+Recognized modifier prefixes are `Shift+`, `Ctrl+`/`Control+`, `Alt+`/`Option+`, and `Cmd+`/`Command+`/`Super+`/`Meta+`, in any case. The key itself keeps its case, since case is significant for characters.
+
+Unknown key names throw `InvalidKeyError` immediately rather than encoding nothing and surfacing later as an assertion timeout. Valid keys are the functional names (`Enter`, `Tab`, `Escape`, `Backspace`, `Delete`, `Home`, `End`, `PageUp`, `PageDown`, the four arrows), `F1`-`F25`, or any single character. Editors suggest named keys. The API also accepts characters and chords, so validation still runs when you press a key.
 
 Keyboard encoding uses current Ghostty terminal modes, including application cursor keys, backarrow mode, and Kitty keyboard flags.
 
@@ -77,39 +104,43 @@ Use raw input only when exact bytes are part of the test. Prefer `press`, `type`
 ## Click visible text
 
 ```ts
-const action = await terminal.getByText('Save', { exact: true }).click();
+import { textLocator } from 'ghostwright';
 
-await expectTerminal(terminal).toHaveShownText('Saving', {
+const action = await terminal.mouse.click(textLocator('Save', { exact: true }));
+
+await terminal.revisions.collect({
 	since: action,
+	until: (snapshot) => snapshot.lines.some((line) => line.text.includes('Saving')),
 });
-await expectTerminal(terminal.getByText('Saved')).toBeStable();
+await terminal.screen.findByText('Saved', { settleMs: 100 });
 ```
 
-The locator resolves to cell geometry and performs ordinary terminal mouse behavior. If mouse reporting is disabled, no bytes are delivered to the child and the receipt reports `deliveredToChild: false`.
+The locator resolves to cell geometry and performs ordinary terminal mouse behavior. If mouse reporting is disabled, no bytes are delivered to the child and the receipt reports `bytesWritten: 0`.
+
+A locator action waits for a visible target and fails immediately on ambiguity. The application controls mouse reporting. `hover`, `click`, `doubleClick`, `down`, `up`, and `wheel` all accept a point or a locator. Drag resolves both endpoints once before pressing the button, as in `await mouse.drag(textLocator('File'), textLocator('Archive'))`. Its destination can also be a point or an offset such as `{ by: { columns: 8, rows: 0 } }`. Invalid destinations fail before button-down.
 
 ## Coordinate mouse interaction
 
 ```ts
-await terminal.mouse.move({ column: 10, row: 4 });
+await terminal.mouse.hover({ column: 10, row: 4 });
 await terminal.mouse.down({ column: 10, row: 4 }, { button: 'left' });
 await terminal.mouse.up({ column: 10, row: 4 }, { button: 'left' });
 
 await terminal.mouse.drag({ column: 2, row: 3 }, { column: 20, row: 3 }, { button: 'left' });
 ```
 
+For terminal mouse reports, Shift, Alt/Option and Ctrl use the protocol modifier bits. Super/Command is available for display-only hover when mouse reporting is disabled. Asking to encode it in a mouse report raises `UnsupportedModifierError` (`GW_UNSUPPORTED_MODIFIER`). Desktop shortcut behavior depends on the frontend and platform.
+
 Coordinates are zero-based terminal cells. Out-of-range coordinates fail before input is sent.
 
 ## Wheel
 
 ```ts
-await terminal.mouse.wheel({
-	column: 10,
-	row: 4,
-	deltaRows: 1,
-});
+await terminal.mouse.wheel({ column: 10, row: 4 }, { deltaRows: 1 });
+await terminal.mouse.wheel(textLocator('Results'), { deltaColumns: -1 });
 ```
 
-Positive row deltas scroll down; negative deltas scroll up. `deltaColumns` sends horizontal wheel input.
+At least one axis must have a nonzero integer delta. Positive row deltas scroll down and negative deltas scroll up. `deltaColumns` sends horizontal wheel input.
 
 ## Resize
 
@@ -119,8 +150,8 @@ await terminal.resize({
 	rows: 30,
 });
 
-await expectTerminal(terminal).toSatisfy(
-	(snapshot) => snapshot.viewport.columns === 100 && snapshot.viewport.rows === 30,
+await terminal.waitFor(
+	() => expect(terminal.screen.current().viewport).toMatchObject({ columns: 100, rows: 30 }),
 	{ timeoutMs: 5_000, settleMs: 100 },
 );
 ```
@@ -178,13 +209,13 @@ Runnable versions:
 
 ```ts
 import { run } from 'effection';
-import { expectTerminal, withTerminal } from 'ghostwright';
+import { withTerminal } from 'ghostwright/effection';
 
 await run(function* () {
 	return yield* withTerminal(options, function* (terminal) {
-		yield* expectTerminal(terminal.getByText('Ready')).toBePresent();
+		yield* terminal.screen.findByText('Ready');
 		yield* terminal.keyboard.press('Enter');
-		yield* expectTerminal(terminal.getByText('Done')).toBeStable();
+		yield* terminal.screen.findByText('Done', { settleMs: 100 });
 	});
 });
 ```

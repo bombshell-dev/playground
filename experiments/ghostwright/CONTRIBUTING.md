@@ -1,0 +1,71 @@
+# Working on Ghostwright
+
+Run these commands from `experiments/ghostwright` after installing the Playground workspace dependencies. The examples run entirely within this checkout.
+
+## Try the packaged example
+
+Download the `ghostwright-preview` artifact from a trusted Ghostwright run
+and follow the [quickstart](README.md#run-your-first-test). This path only
+needs Node 24 and npm. To run the package checks as well, use
+`node --test first-test.mjs runtime-smoke.mjs` after installing the archive.
+
+GitHub Actions builds the Apple Silicon and Intel PTY hosts on macOS.
+Linux restores their executable permissions, builds the Linux x64 host
+and the shared WASM engine, verifies the binaries and packs one archive.
+Fresh Windows and macOS runners install that exact archive without a
+repository checkout. All runners test the readline example, mouse input,
+styled queries, resize and recording replay. Linux and both macOS runners
+also launch real PTY commands. Windows skips the two PTY tests until
+there is a ConPTY host.
+
+## Build from source
+
+Use Linux or macOS for a full source build. Install Bun, pnpm, Git, tar, ncurses `tic`, Cargo, a platform linker, and the Zig version in [ghostty.lock.json](ghostty.lock.json). Linux builds use the matching Rust musl target. Set `GHOSTWRIGHT_RUST_TARGET` to select an explicit Rust target.
+
+```sh
+bun run setup
+pnpm build
+```
+
+Setup fetches the pinned Ghostty commit and builds the WASM emulator in a temporary export. It also builds the Rust PTY host, compiles terminfo, updates local checksums, and verifies them. The package build generates ESM and declaration files. Rebuild before running an example directly because examples import the public package.
+
+## Updating libghostty-vt
+
+The library has its own [release tags](https://github.com/ghostty-org/ghostty/tags)
+named `vt-X.Y.Z`. Ghostwright uses `vt-1.1.0`. Pin the tag’s commit, library
+version and required Zig version together in `ghostty.lock.json`. Keep the
+Ghostwright workflow on the same Zig version. A shallow fetch by commit has
+no release tag, so the build passes the library version explicitly.
+
+Check the upstream `src/terminal/c/abi/wasm32-freestanding.json` against the
+binding and update the required exports, layouts and enum values. The
+[Kitty patch](patches/0001-freestanding-kitty-direct-only.patch) enables
+direct images on freestanding WASM and rejects file and shared-memory
+transports. Recheck it against the new source and update its SHA-256.
+
+## Run the checks
+
+```sh
+pnpm test
+pnpm typecheck
+pnpm test:host
+node test/runtime-smoke.mjs
+```
+
+The test suite builds the package, runs Bun tests and examples, and checks positive and negative assertions in Jest and Vitest. The interactive examples need Bash and vi.
+
+To try just the two introductory examples, run `bun test examples/in-process/theme.test.ts examples/async/simple-cli.test.ts`.
+
+## Install a local build in another project
+
+After setup, run `pnpm pack:preview` with Node 24 on your PATH. This
+verifies the artifacts, builds the package and tests a fresh install
+outside the workspace. Copy the files from `.cache/preview/` to a new
+directory and run the
+[quickstart](README.md#run-your-first-test).
+
+A local build includes the host for your machine. The verifier checks executable formats and architectures, checksums, protocol markers, WASM exports, ABI layouts and graphics capability. `pnpm verify:release` additionally requires every target listed in the lockfile. Run the host contract and runtime smoke test on each target to check behavior.
+
+Keep `dist/`, `artifacts/`, `.cache/` and Rust `target/` out of Git. Commit the manifest with changes to the pinned build. Check the bundled [Ghostty notice](licenses/ghostty.txt) against the pinned source when updating Ghostty.
+
+The [host comparison](HOST-COMPARISON.md) and [performance report](PERFORMANCE.md) document earlier measurements.
