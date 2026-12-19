@@ -12,7 +12,7 @@ pnpm playground # returns an example selector
 
 ## Terminal testing
 
-Start with [Ghostwright](experiments/ghostwright/README.md) to test terminal apps with injected streams or a real PTY.
+Start with [Ghostwright](experiments/ghostwright/README.md) or try [CSS locators for Clack UI](packages/clack-tty/README.md) with injected streams and a real terminal.
 
 ## Support
 
