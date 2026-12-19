@@ -216,8 +216,8 @@ importers:
   packages/tty:
     devDependencies:
       '@bomb.sh/tty':
-        specifier: 0.13.0
-        version: 0.13.0
+        specifier: https://pkg.pr.new/@bomb.sh/tty@4288d80
+        version: https://pkg.pr.new/@bomb.sh/tty@4288d80
       '@playground/recordings':
         specifier: workspace:*
         version: link:../recordings
@@ -441,6 +441,11 @@ packages:
 
   '@bomb.sh/tty@0.8.0':
     resolution: {integrity: sha512-tEE0mtqnEp2uJt4kQS5AjdghCD5KN4BobqHOlfhaiNyrigxFBKk61XkDy//4D7V/AejrTvubh44B4NV35lsnxw==}
+    engines: {node: '>= 22'}
+
+  '@bomb.sh/tty@https://pkg.pr.new/@bomb.sh/tty@4288d80':
+    resolution: {tarball: https://pkg.pr.new/@bomb.sh/tty@4288d80}
+    version: 0.13.0-pr
     engines: {node: '>= 22'}
 
   '@clack/core@1.4.3':
@@ -3481,6 +3486,10 @@ snapshots:
   '@bomb.sh/tty@0.7.0': {}
 
   '@bomb.sh/tty@0.8.0': {}
+
+  '@bomb.sh/tty@https://pkg.pr.new/@bomb.sh/tty@4288d80':
+    dependencies:
+      hueful: 0.8.1
 
   '@clack/core@1.4.3':
     dependencies:

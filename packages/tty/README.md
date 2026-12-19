@@ -30,6 +30,27 @@ border character stays the same. To review an intentional update, run
 `pnpm --filter @ghostwright/tty exec vitest run test/pointer.test.ts -u` and
 inspect the snapshot diff.
 
+## Change a link without changing a letter
+
+The [hyperlink test](test/hyperlink.test.ts) draws `see docs now` three
+times. The first two frames point `docs` at different URLs. The third
+turns it back into plain text. All three look identical in a GIF.
+
+TTY sends the destination in an OSC 8 escape sequence. Ghostwright reads
+the link from each terminal cell, so the test can check exactly where it
+starts and ends. Query the label again after each redraw.
+
+```ts
+for (const cell of screen.getByText('docs').cells()) {
+	expect(cell.hyperlink).toBe('https://example.com/docs');
+}
+```
+
+Only this example package uses the preview from
+[TTY #186](https://github.com/bombshell-dev/tty/pull/186). After [setup](#setup),
+run `pnpm --filter @ghostwright/tty exec vitest run test/hyperlink.test.ts`
+to try the redraw, adjacent links, resize, clipping and overlay tests.
+
 ## Follow input in the other direction
 
 [Send a key, a click and a wheel gesture](test/input.test.ts). Ghostwright
