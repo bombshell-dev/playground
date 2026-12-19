@@ -51,6 +51,47 @@ Only this example package uses the preview from
 run `pnpm --filter @ghostwright/tty exec vitest run test/hyperlink.test.ts`
 to try the redraw, adjacent links, resize, clipping and overlay tests.
 
+## See the link in Kitty
+
+The [native tests](test/kitty.test.ts) use an optional [Kitty renderer](test/kitty/index.ts).
+The app still writes to `appIO.output`. Once the label is on screen, the
+test uses the same locator for the terminal cells and the desktop pointer.
+
+```ts
+const recorder = createRecorder();
+await using terminal = await createTerminal({
+	viewport: { columns: 40, rows: 5 },
+	extensions: [recorder],
+});
+
+const { appIO, mouse, screen } = terminal;
+const tty = await createTerm({ width: 40, height: 5 });
+const href = 'https://example.com/docs';
+appIO.output.write(tty.render([text('docs', { href })]).output);
+
+const link = textLocator('docs');
+for (const cell of screen.getBy(link).cells()) expect(cell.hyperlink).toBe(href);
+await mouse.hover(link);
+const png = await screenshot(recorder.snapshot());
+```
+
+After [setup](#setup), run `pnpm --filter @ghostwright/tty test:kitty` on Linux
+with Kitty (tested on 0.51.1), Xvfb, `xvfb-run`, `xauth`, `xdotool`, GNU
+`timeout`, Mesa software rendering and FFmpeg with X11 capture on PATH.
+Open `docs.png`, `guide.png`, `plain.png` and `wrapped.png` in
+`packages/tty/.ghostwright/kitty/`. The normal suite skips these tests.
+
+Each screenshot replays up to 4 MiB of output and the intervening resizes
+in a fresh virtual display. The renderer measures Kitty's cells, places
+the pointer over the last resolved hover target and captures the window.
+Kitty draws the underline, hand and URL preview. Ghostwright checks the
+exact URL on each cell. The pixel checks verify that the preview appears,
+changes and disappears. Kitty’s replies never reach the app.
+
+Use trusted fixtures only. A native terminal interprets the escape sequences
+it receives. The renderer stores the replay in a private temporary directory
+during capture and removes it afterwards. The PNGs remain on disk.
+
 ## Follow input in the other direction
 
 [Send a key, a click and a wheel gesture](test/input.test.ts). Ghostwright
