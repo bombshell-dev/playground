@@ -4,5 +4,10 @@
 		"types": ["node"],
 		"lib": ["ESNext"]
 	},
-	"exclude": ["experiments/ghostwright", "packages/recordings"]
+	"exclude": [
+		"experiments/ghostwright",
+		"packages/clack-tty",
+		"packages/hello-world",
+		"packages/recordings"
+	]
 }

@@ -25,7 +25,8 @@
 		"format": "bsh format",
 		"format:check": "bsh format --check",
 		"lint": "pnpm --filter ghostwright typecheck && bsh lint .",
-		"test": "bsh test --exclude 'experiments/ghostwright/**' --exclude 'packages/recordings/**'"
+		"test": "bsh test --exclude 'experiments/ghostwright/**' --exclude 'packages/{clack-tty,hello-world,recordings}/**'",
+		"test:clack": "pnpm --filter '@ghostwright/*' typecheck && pnpm --filter '@ghostwright/*' test"
 	},
 	"devDependencies": {
 		"@bomb.sh/args": "catalog:",

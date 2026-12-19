@@ -12,6 +12,10 @@ catalog:
   '@clack/prompts': '^1.7.0'
   'alien-signals': '^2.0.0'
 
+catalogs:
+  ghostwright:
+    '@clack/ui': 'https://pkg.pr.new/bombshell-dev/ui/@clack/ui@5a85a85'
+
 publicHoistPattern:
   - oxlint
   - oxfmt

@@ -10,6 +10,8 @@ on:
   pull_request:
     paths:
       - 'experiments/ghostwright/**'
+      - 'packages/clack-tty/**'
+      - 'packages/hello-world/**'
       - 'packages/recordings/**'
       - '.github/workflows/ghostwright.yml'
       - 'pnpm-lock.yaml'
@@ -112,6 +114,11 @@ jobs:
           echo "ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390  $RUNNER_TEMP/bin/agg" | sha256sum --check
           chmod +x "$RUNNER_TEMP/bin/agg"
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Typecheck, test and record Clack UI integrations
+        id: clack
+        env:
+          GHOSTWRIGHT_RECORD: gif
+        run: pnpm test:clack
       - name: Collect terminal recordings
         if: ${{ !cancelled() && steps.recorder.outcome == 'success' }}
         run: |
@@ -135,11 +142,12 @@ jobs:
         if: ${{ !cancelled() && steps.replays.outcome == 'success' }}
         env:
           DOWNLOAD: ${{ steps.replays.outputs.artifact-url }}
+          CLACK: ${{ steps.clack.outcome }}
         working-directory: ${{ runner.temp }}/recordings
         run: |
           {
             echo '## Ghostwright recordings'
-            echo "[Download GIFs and asciicasts]($DOWNLOAD)"
+            echo "[Download GIFs and asciicasts]($DOWNLOAD) · Clack UI $CLACK"
             echo
             echo '| Test | Frames | Export |'
             echo '| --- | ---: | --- |'
