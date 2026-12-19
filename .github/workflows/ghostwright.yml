@@ -11,6 +11,7 @@ on:
     paths:
       - 'experiments/ghostwright/**'
       - 'packages/clack-tty/**'
+      - 'packages/ghostty/**'
       - 'packages/hello-world/**'
       - 'packages/pizza/**'
       - 'packages/pizza-preact/**'
@@ -58,7 +59,7 @@ jobs:
     # Still collect Linux test results and recordings if the Mac build fails.
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     outputs:
       artifact: ${{ steps.replays.outputs.artifact-id }}
       preview: ${{ steps.preview.outputs.artifact-id }}
@@ -84,6 +85,7 @@ jobs:
         if: needs.macos-hosts.result == 'success'
         run: chmod +x experiments/ghostwright/artifacts/pty-host-darwin-{arm64,x64}
       - name: Build Ghostty and test the PTY host
+        id: setup
         working-directory: experiments/ghostwright
         run: |
           bun run setup
@@ -170,6 +172,40 @@ jobs:
             done
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$missing"
+
+      - name: Build the native Ghostty renderer with software Mesa
+        id: renderer
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        env:
+          GHOSTWRIGHT_RENDERER: ${{ runner.temp }}/ghostty-render
+          ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/experiments/ghostwright/.cache/ghostty/zig-pkg
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y libegl-dev libegl-mesa0 libgl1-mesa-dri
+          pnpm --filter @ghostwright/ghostty build:native
+      - name: Test native pointer artwork and TTY replay
+        id: native
+        if: ${{ !cancelled() && steps.renderer.outcome == 'success' }}
+        env:
+          GHOSTWRIGHT_RENDERER: ${{ runner.temp }}/ghostty-render
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          FONTCONFIG_FILE: ${{ github.workspace }}/packages/ghostty/native/test-fontconfig.xml
+        run: pnpm --no-bail --filter @ghostwright/ghostty --filter @ghostwright/tty test:ghostty
+      - name: Upload native screenshot comparisons
+        if: ${{ failure() && steps.native.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostwright-native-screenshots
+          path: |
+            packages/ghostty/test/.ghostwright/screenshots/**/actual.png
+            packages/ghostty/test/.ghostwright/screenshots/**/expected.png
+            packages/ghostty/test/.ghostwright/screenshots/**/diff.png
+            packages/tty/test/.ghostwright/screenshots/**/actual.png
+            packages/tty/test/.ghostwright/screenshots/**/expected.png
+            packages/tty/test/.ghostwright/screenshots/**/diff.png
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: warn
 
   preview-tests:
     needs: terminal-tests
