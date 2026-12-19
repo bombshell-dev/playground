@@ -7,6 +7,7 @@
 	"exclude": [
 		"experiments/ghostwright",
 		"packages/clack-tty",
+		"packages/ghostty",
 		"packages/hello-world",
 		"packages/pizza",
 		"packages/pizza-preact",

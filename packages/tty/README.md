@@ -6,6 +6,16 @@ dependency. See [setup](#setup) to run them or [replay a CI run](#replay-a-ci-ru
 
 ![The test hovers Left, moves to Right and clicks it. The right border changes from cyan to green.](pointer.gif)
 
+## Choose what to inspect
+
+| Question                                                   | Tool                                                                           |
+| ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| What text, colors and links did the terminal display?      | Ghostwright queries and `toMatchScreenSnapshot`                                |
+| Can I replay a hover after the app exits?                  | `createRecorder()` and `replayRecording()`                                     |
+| Did Ghostty draw the underline or the mouse icon?          | `toMatchScreenshot` with a live screen or a saved recording                    |
+| What did the user see in Kitty, including its URL preview? | The [Kitty tests](test/kitty.test.ts)                                          |
+| Can reviewers watch a failing flow on GitHub?              | The [Playground recorder](../recordings/record.ts) exports a GIF and asciicast |
+
 ## Start with one frame
 
 [Draw a box](test/renderer.test.ts) and write the bytes to `appIO.output`.
@@ -50,6 +60,25 @@ Only this example package uses the preview from
 [TTY #186](https://github.com/bombshell-dev/tty/pull/186). After [setup](#setup),
 run `pnpm --filter @ghostwright/tty exec vitest run test/hyperlink.test.ts`
 to try the redraw, adjacent links, resize, clipping and overlay tests.
+
+## Render the same recording after the app exits
+
+The [Ghostty example](test/ghostty.test.ts) records the link, hovers it
+with and without Ctrl or Command, changes the destination, then clears the
+link. It closes the terminal before reading the JSON back. WASM replay
+checks the destinations. Ghostty draws the underline in the PNGs.
+
+The [screenshot assertion](../ghostty/README.md#compare-a-hovered-link-with-vitest)
+checks this effect against a [Linux x64 baseline](test/__screenshots__/ghostty.test.ts/hovered-link.linux-x64.png).
+
+```ts
+await mouse.hover(link, modifier);
+await expect(screen).toMatchScreenshot('hovered-link', { rgbTolerance: 1 });
+```
+
+After [building the optional renderer](../ghostty/README.md), run
+`pnpm --filter @ghostwright/tty test:ghostty`. The example saves the
+recording and PNGs under `packages/tty/.ghostwright/ghostty/`.
 
 ## See the link in Kitty
 
@@ -128,6 +157,13 @@ The text stays the same on hover. TTY requests a new mouse pointer with
 an OSC 22 command. Ghostty decodes it, so you can assert the resulting shape
 even when no cell changes. Check raw bytes when the question is whether TTY
 sent a duplicate command or suppressed one entirely.
+
+![The pointer changes from a hand to an I-beam to an arrow, then clicks Link.](cursors.gif)
+
+The [native replay test](test/ghostty.test.ts) saves this interaction as
+`cursors.json`. The [Ghostty renderer](../ghostty/README.md) draws a portable
+pointer at the recorded cell. The operating system supplies the actual
+pointer when you run the app on a desktop.
 
 ## Drive a small TUI
 

@@ -25,9 +25,9 @@
 		"format": "bsh format",
 		"format:check": "bsh format --check",
 		"lint": "pnpm --filter ghostwright typecheck && bsh lint .",
-		"test": "bsh test --exclude 'experiments/ghostwright/**' --exclude 'packages/{clack-tty,hello-world,pizza,pizza-preact,recordings,tty}/**'",
-		"test:clack": "pnpm --filter '@ghostwright/*' --filter '!@ghostwright/tty' typecheck && pnpm --filter '@ghostwright/*' --filter '!@ghostwright/tty' test",
-		"test:tty": "pnpm --filter @ghostwright/tty typecheck && pnpm --filter @ghostwright/tty test",
+		"test": "bsh test --exclude 'experiments/ghostwright/**' --exclude 'packages/{clack-tty,ghostty,hello-world,pizza,pizza-preact,recordings,tty}/**'",
+		"test:clack": "pnpm --filter '@ghostwright/*' --filter '!@ghostwright/tty' --filter '!@ghostwright/ghostty' typecheck && pnpm --filter '@ghostwright/*' --filter '!@ghostwright/tty' --filter '!@ghostwright/ghostty' test",
+		"test:tty": "pnpm --filter @ghostwright/ghostty --filter @ghostwright/tty typecheck && pnpm --filter @ghostwright/ghostty --filter @ghostwright/tty test",
 		"record:tty": "GHOSTWRIGHT_RECORD=gif pnpm test:tty",
 		"test:pizza": "pnpm --filter '@ghostwright/pizza*' test",
 		"record:pizza": "GHOSTWRIGHT_RECORD=gif pnpm test:pizza"

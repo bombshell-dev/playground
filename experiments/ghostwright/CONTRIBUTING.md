@@ -59,6 +59,8 @@ binding and update the required exports, layouts and enum values. The
 [Kitty patch](patches/0001-freestanding-kitty-direct-only.patch) enables
 direct images on freestanding WASM and rejects file and shared-memory
 transports. Recheck it against the new source and update its SHA-256.
+Run setup, the checks below, and the [optional native replay tests](../../packages/ghostty/README.md).
+The native renderer uses the same commit and depends on internal Zig APIs.
 
 ## Run the checks
 

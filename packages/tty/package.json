@@ -7,11 +7,13 @@
 	"type": "module",
 	"scripts": {
 		"test": "vitest run",
+		"test:ghostty": "GHOSTWRIGHT_NATIVE=1 vitest run test/ghostty.test.ts",
 		"test:kitty": "GHOSTWRIGHT_KITTY=1 vitest run test/kitty.test.ts",
 		"typecheck": "tsc -p tsconfig.json"
 	},
 	"devDependencies": {
 		"@bomb.sh/tty": "https://pkg.pr.new/@bomb.sh/tty@4288d80",
+		"@ghostwright/ghostty": "workspace:*",
 		"@playground/recordings": "workspace:*",
 		"@types/node": "^22.20.0",
 		"ghostwright": "workspace:*",

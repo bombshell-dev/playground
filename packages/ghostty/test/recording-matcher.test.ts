@@ -1,0 +1,74 @@
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { createRecorder, parseRecording, replayTrace, withTerminal } from 'ghostwright';
+import { expect, onTestFinished, test, vi } from 'vitest';
+import { screenshot } from '../src/index.ts';
+import type * as screenshots from '../src/screenshots.ts';
+// oxlint-disable-next-line import/no-unassigned-import -- Install the screenshot matcher on Vitest's expect.
+import '../src/vitest.ts';
+
+const fixture = vi.hoisted(() => ({ testPath: '' }));
+vi.mock('../src/screenshots.ts', async (importOriginal) => {
+	const original = await importOriginal<typeof screenshots>();
+	return {
+		...original,
+		matchScreenshot: (input: Parameters<typeof original.matchScreenshot>[0]) =>
+			original.matchScreenshot({ ...input, testPath: fixture.testPath, update: 'new' }),
+	};
+});
+
+test('missing renderer identifies the executable and the build command', async () => {
+	vi.stubEnv('GHOSTWRIGHT_RENDERER', '/missing/ghostwright/renderer');
+	onTestFinished(() => {
+		vi.unstubAllEnvs();
+	});
+	const recording = parseRecording(
+		JSON.stringify({ version: 1, viewport: { columns: 2, rows: 1 }, events: [] }),
+	);
+	await expect(screenshot(recording)).rejects.toMatchObject({
+		code: 'GW_RENDER_FAILED',
+		message: expect.stringMatching(
+			/\/missing\/ghostwright\/renderer.*pnpm --filter @ghostwright\/ghostty build:native/,
+		),
+		cause: expect.objectContaining({ code: 'ENOENT' }),
+	});
+});
+
+test.runIf(process.env.GHOSTWRIGHT_NATIVE === '1')(
+	'live, JSON and trace assertions preserve the same pointer pixels and diagnostics',
+	async () => {
+		const directory = await mkdtemp(`${tmpdir()}/ghostwright-recording-matcher-`);
+		onTestFinished(() => rm(directory, { recursive: true, force: true }));
+		fixture.testPath = `${directory}/screen.test.ts`;
+		const recorder = createRecorder();
+		await withTerminal(
+			{
+				command: process.execPath,
+				args: [
+					'-e',
+					"process.stdout.write('\\x1b[?25l\\x1b]22;pointer\\x07link');process.stdin.resume()",
+				],
+				viewport: { columns: 9, rows: 2 },
+				trace: { policy: 'on', directory: directory + '/trace' },
+				extensions: [recorder],
+			},
+			async (terminal) => {
+				await terminal.screen.findByText('link');
+				await terminal.mouse.hover({ column: 2, row: 0 });
+				await expect(terminal.screen).toMatchScreenshot('live', { pointer: true });
+			},
+		);
+		const saved = parseRecording(JSON.stringify(recorder.snapshot()));
+		await expect(saved).toMatchScreenshot('saved', { pointer: true });
+		const [trace] = await readdir(directory + '/trace');
+		const replay = await replayTrace(`${directory}/trace/${trace}`);
+		await expect(replay.toRecording()).toMatchScreenshot('trace', { pointer: true });
+		const path = `${directory}/__screenshots__/screen.test.ts`;
+		for (const extension of ['png', 'json']) {
+			const baseline = (name: string): Promise<Buffer> =>
+				readFile(`${path}/${name}.${process.platform}-${process.arch}.${extension}`);
+			expect(await baseline('saved')).toEqual(await baseline('live'));
+			expect(await baseline('trace')).toEqual(await baseline('live'));
+		}
+	},
+);
