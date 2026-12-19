@@ -1,186 +1,111 @@
 # Choosing locators and assertions
 
-Ghostwright separates first appearance, visual convergence, stable absence, and transient revision history. Choosing the right assertion is the main defense against flaky terminal tests.
+Start with `const { screen, keyboard, waitFor } = terminal`. An injected-stream terminal and a PTY expose the same queries. Use your runner's assertions on the returned evidence. The matcher examples below assume `import 'ghostwright/vitest'` or `import 'ghostwright/jest'`.
 
-## Decision table
+## Choose a query
 
-| Question                                            | Assertion           |
-| --------------------------------------------------- | ------------------- |
-| Has this text appeared yet?                         | `toBePresent()`     |
-| Has the final visible UI settled?                   | `toBeStable()`      |
-| Has this text remained gone?                        | `toBeAbsent()`      |
-| Have several visible conditions converged together? | `toSatisfy()`       |
-| Did a fleeting screen state occur after an action?  | `toHaveShown()`     |
-| Did fleeting text occur after an action?            | `toHaveShownText()` |
+| Question                                     | Example                                          |
+| -------------------------------------------- | ------------------------------------------------ |
+| Is there exactly one match now?              | `screen.getByText('Ready')`                      |
+| Is the label absent now?                     | `expect(screen.queryByText('Error')).toBeNull()` |
+| Has the label appeared?                      | `await screen.findByText('Ready')`               |
+| How many labels are present, including zero? | `screen.queryAllByText('Open').length`           |
+| Are there any matches now?                   | `screen.getAllByText('Open')`                    |
+| Has at least one appeared?                   | `await screen.findAllByText('Open')`             |
 
-All waits evaluate current state and subscribe to revisions. They do not use fixed-interval polling.
-
-## `toBePresent`: readiness and first appearance
+Replace `ByText(text)` with `By(recipe)` for any locator. Single-result queries require a unique match. Immediate queries throw on ambiguity. A finder keeps retrying until the match is unique or the deadline expires. The plural finders return as soon as at least one match exists. To wait for a particular count, use `waitFor`.
 
 ```ts
-await expectTerminal(terminal.getByText('Ready')).toBePresent({
-	timeoutMs: 5_000,
+await waitFor(() => expect(screen.queryAllByText('Open')).toHaveLength(2));
+```
+
+## Match visible text
+
+Text queries search the visible viewport one physical row at a time. Matching is literal and case-sensitive. The default is a substring match. Exact matching removes trailing padding from the searched row. Terminal columns account for wide cells and combining marks.
+
+```ts
+import { textLocator } from 'ghostwright';
+
+const prompt = await screen.findByText('Ready', { exact: true });
+const right = { column: 40, row: 0, width: 40, height: 24 };
+const open = screen.getByText('Open', { within: right });
+const active = screen.getByText('Save', { style: { inverse: true } });
+const second = screen.getBy(textLocator('Open').nth(1));
+```
+
+Prefer a meaningful region or style filter when order can change. Use `terminal.history.findText` for retained scrollback. For a control identified by its position relative to a visual landmark, use [a screen locator](scoped-execution.md#screen-locators).
+
+## Wait for a value to change
+
+A locator is reusable. Each query returns a frozen inspection of one observation. If the same region changes from “Saving” to “Saved”, finding the region alone can return too early.
+
+```ts
+import { regionLocator } from 'ghostwright';
+
+const status = regionLocator({ column: 0, row: 0, width: 40, height: 1 });
+await screen.findByText('Ready');
+const before = screen.getBy(status);
+await keyboard.press('Enter');
+await waitFor(() => {
+	expect(screen.getBy(status)).toContainText('Saved');
+	expect(screen.queryByText('Saving')).toBeNull();
 });
+expect(before).toContainText('Ready');
 ```
 
-Use this as a readiness barrier or when first appearance is sufficient. It completes on the first unique match and does not wait for the surrounding screen to stop changing.
+A callback succeeds when it returns normally, even if its return value is `false`. Throw or assert to request another attempt. Keep actions outside the callback. Async callbacks finish before the next attempt starts.
 
-## `toBeStable`: final visible state
+## Wait for visual quiet
 
 ```ts
-await expectTerminal(terminal.getByText('Saved')).toBeStable({
-	timeoutMs: 5_000,
-	settleMs: 100,
+await screen.findByText('Saved', { settleMs: 100 });
+await waitFor(() => expect(screen.queryByText('Loading')).toBeNull(), { settleMs: 100 });
+```
+
+`settleMs` measures time since the last visual change of the whole screen, including the cursor, styles, buffer, and viewport. Earlier quiet time counts. An absence check can therefore succeed before an application starts work. First establish that the action took effect, for example by waiting for a completion label.
+
+The default timeout is 4000 ms. Set `assertionTimeoutMs` on the terminal or `timeoutMs` on an individual wait. Keep the test runner's timeout long enough to report a useful failure. For a region that settles while other parts of the screen keep animating, use `capture({ until: settled(status, 100) }, body)`.
+
+## Inspect styles, cells, and the cursor
+
+```ts
+expect(screen.getByText('Submit')).toHaveStyle({ inverse: true });
+expect(screen.getByText('Error')).toHaveStyle({ foreground: '#ff0000' });
+await waitFor(() => expect(screen.getBy(status)).toContainCursor({ visible: true }));
+```
+
+`toHaveStyle` checks all leading cells of the selected region. `toHaveTextStyle` checks a matching substring. `toHaveEdgeStyle` requires the entire specified edge. Use `match.bounds`, `match.visibleBounds`, `match.cells()`, and `match.cursor()` for geometry or custom assertions. Adapter metadata can identify a focused DOM element. A visible caret or highlight requires separate terminal evidence.
+
+## Check fleeting output
+
+Save the action receipt as an exclusive baseline. Collection checks retained revisions first, then listens for new ones. This still works when the progress message disappeared before the action resolved.
+
+```ts
+const since = await keyboard.press('Enter');
+await terminal.revisions.collect({
+	since,
+	until: (snapshot) => snapshot.lines.some((line) => line.text.includes('Saving')),
 });
+await screen.findByText('Saved', { settleMs: 100 });
 ```
 
-The locator must match while the screen remains visually unchanged for the settle duration. Visual identity includes:
+`screen.revisions({ since })` reads the retained range immediately. A baseline older than retained history raises `HistoryEvictedError`. Increase `history.maxRevisions` when the application produces many revisions.
 
-- Visible cell text and styles
-- Cursor position, shape, visibility, and blinking
-- Active primary or alternate buffer
-- Viewport dimensions
+For ordered region changes or metadata updates, start a [capture](scoped-execution.md) around the action. `sequence` requires separate observations. A PTY can combine multiple writes in a single read. Ghostwright can only check intermediate states that reached the emulator as distinct revisions or registered description boundaries.
 
-Raw bytes, bell, title, clipboard, and repeated identical redraws do not restart visual stability unless they alter those fields.
+## Fine-tune a wait
 
-The settle clock starts at the session's last visual change, not at assertion invocation. If the matching screen has already been stable for 100 ms, the assertion can complete immediately.
+`findBy` and `waitFor` accept `timeoutMs`, `intervalMs`, `settleMs`, and an abort `signal`. Text finders accept search filters in the same object. A wait starts immediately. Observations trigger fresh attempts, and a 50 ms interval covers changes that produce no output. PTY exit alone does not end a generic wait. Cancellation or the deadline ends it.
 
-## `toBeAbsent`: stable disappearance
+Colors accept `'#rrggbb'`, `'rgb(r,g,b)'`, `'default'`, `'palette:N'`, or a structured `TerminalColor`. Omitted style fields are ignored.
+
+## Scrollback and graphics
+
+Scrollback searches retained Ghostty history. An application can also have its own virtual history outside this buffer. Pages default to 200 rows (maximum 1,000), and generation guards prevent mixed pagination after output or reflow:
 
 ```ts
-await expectTerminal(terminal.getByText('Loading')).toBeAbsent({
-	timeoutMs: 5_000,
-	settleMs: 100,
-});
+const page = await terminal.history.read({ count: 200 });
+const matches = await terminal.history.findText('tool completed', { direction: 'newest-first' });
 ```
 
-The locator must remain absent for the settle duration. If it reappears, the absence window restarts.
-
-## `toSatisfy`: compound convergence
-
-Use a terminal predicate when one stable screen must satisfy several conditions:
-
-```ts
-await expectTerminal(terminal).toSatisfy(
-	(snapshot) => {
-		const text = snapshot.lines.map((line) => line.text).join('\n');
-		return text.includes('Status: complete') && text.includes('Items: 12');
-	},
-	{ timeoutMs: 5_000, settleMs: 100 },
-);
-```
-
-The predicate is evaluated against immutable `ScreenSnapshot` values and must remain true through visual settlement.
-
-Prefer multiple locators when the conditions are independently meaningful. Use `toSatisfy` when their atomic relationship is the behavior under test.
-
-## `toHaveShown`: transient revision history
-
-Terminal applications can paint a state and replace it before the test resumes:
-
-```text
-idle → saving → complete
-```
-
-Capture the action receipt and search retained revisions from that boundary:
-
-```ts
-const action = await terminal.keyboard.press('Enter');
-
-await expectTerminal(terminal).toHaveShown(
-	(snapshot) => snapshot.lines.some((line) => line.text.includes('Saving')),
-	{ since: action, timeoutMs: 5_000 },
-);
-```
-
-For text only:
-
-```ts
-await expectTerminal(terminal).toHaveShownText('Saving', {
-	since: action,
-});
-```
-
-If `since` is omitted, Ghostwright uses the most recent completed user action when available. Explicit receipts are clearer when multiple actions occur near the assertion.
-
-Transient assertions search revision history; they do not require the matching state to remain visible.
-
-## Strict text locators
-
-```ts
-const locator = terminal.getByText('Open');
-```
-
-Locators are:
-
-- Lazy: evaluated against the latest snapshot
-- Visible-viewport only
-- Literal and case-sensitive
-- Restricted to one physical row
-- Grapheme- and cell-aware
-- Strict for actions and unique assertions
-
-Zero matches wait until timeout. Multiple matches fail immediately with candidate ranges.
-
-Resolve duplicates deliberately:
-
-```ts
-terminal.getByText('Open').nth(1);
-
-terminal.getByText('Open').region({ column: 40, row: 0, width: 40, height: 24 });
-```
-
-`nth()` uses zero-based row-major ordering. `region()` uses zero-based cell coordinates.
-
-Exact matching compares the full physical row after trailing spaces are removed:
-
-```ts
-terminal.getByText('Ready', { exact: true });
-```
-
-Ghostwright does not normalize Unicode, fold case, cross rows, or search scrollback for actionable locators.
-
-## Process exit during an assertion
-
-A direct-child exit does not immediately discard the final screen. Ghostwright drains PTY output until EOF or the configured deadline and evaluates the final snapshot. An unmet condition then reports process exit and drain state in its diagnostic.
-
-## History eviction
-
-Revision history is bounded. A transient assertion whose baseline is older than retained history throws `HistoryEvictedError` rather than silently searching an incomplete range.
-
-If a legitimate test needs a longer interval, increase session history deliberately:
-
-```ts
-{
-  history: {
-    maxRevisions: 2_000,
-    maxRawBytes: 8 * 1024 * 1024,
-    maxDecodedBytes: 128 * 1024 * 1024,
-  },
-}
-```
-
-## PTY read-boundary limitation
-
-One revision boundary corresponds to one PTY-host read, resize, or reset evaluation—not a separately rendered pixel frame. The kernel may combine application writes before Ghostwright receives them. A transient state overwritten within one kernel-coalesced read cannot be recovered, and Ghostwright does not manufacture per-byte revisions.
-
-Ghostwright never debounces or combines separate sidecar output frames.
-
-## Avoid these patterns
-
-Do not poll:
-
-```ts
-while (!terminal.screen.getText().includes('Ready')) {
-	await sleep(25);
-}
-```
-
-Do not add readiness sleeps:
-
-```ts
-await sleep(500);
-expect(terminal.screen.getText()).toContain('Ready');
-```
-
-Use the corresponding revision assertion instead. A real sleep is appropriate only when elapsed time itself is the behavior under test or a negative scenario has no positive revision signal; document why it is necessary.
+`ScreenSnapshot.graphics` exposes active-screen renderer-ready Kitty placement/image metadata. The shipped deterministic profile accepts bounded direct raw RGB/RGBA/gray transfers (64 MiB per screen by default), hashes decoded pixels, and rejects file/shared-memory media. PNG transport/playback support is not enabled in this artifact. Graphics inspection proves Ghostty accepted and prepared image data for rendering; it does not prove font/GPU-composited pixels.

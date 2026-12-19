@@ -1,16 +1,12 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'bun:test';
-import {
-	HistoryChangedError,
-	TerminalAssertionError,
-	expectTerminal,
-	withTerminalAsync,
-} from '../src/index.ts';
+import { createTerminal, withTerminal } from '../src/index.ts';
+import { HistoryChangedError, ProcessExitedError, TerminalAssertionError } from '../src/errors.ts';
 
 const node = process.execPath;
 
 test('retained ranges use exclusive baselines and bounded live collection', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: [
@@ -37,7 +33,7 @@ test('retained ranges use exclusive baselines and bounded live collection', asyn
 });
 
 test('history is immutable, paginated, searchable, and generation guarded', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: ['-e', `for (let i = 0; i < 30; i++) console.log("HISTORY-" + i)`],
@@ -65,7 +61,7 @@ test('history is immutable, paginated, searchable, and generation guarded', asyn
 });
 
 test('history page boundaries retain soft-wrap continuation metadata', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: [
@@ -84,6 +80,41 @@ test('history page boundaries retain soft-wrap continuation metadata', async () 
 			expect(page.lines[0].wrapContinuation).toBe(true);
 		},
 	);
+});
+
+test('packed styles and link targets survive the transition into scrollback', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 8, rows: 2 } });
+	const { appIO, screen, history } = terminal;
+	appIO.output.write(
+		'\x1b[1;2;3;4:3;5;7;8;9;53;38;5;42;48;2;1;2;3;58;5;123m' +
+			'\x1b]8;;https://example.com\x07X\x1b]8;;\x07\x1b[0mY',
+	);
+	const [styled, plain] = screen.current().lines[0]!.cells;
+	expect(styled!.style).toMatchObject({
+		bold: true,
+		italic: true,
+		faint: true,
+		blink: true,
+		inverse: true,
+		invisible: true,
+		strikethrough: true,
+		overline: true,
+		underline: 3,
+		foreground: { kind: 'palette', index: 42 },
+		background: { kind: 'rgb', red: 1, green: 2, blue: 3 },
+		underlineColor: { kind: 'palette', index: 123 },
+	});
+	expect(plain!.style).toMatchObject({
+		bold: false,
+		underline: 0,
+		foreground: { kind: 'default' },
+	});
+	appIO.output.write('\r\nsecond\r\nthird');
+	const page = await history.read({ count: 1 });
+	expect(page.lines[0]!.cells[0]).toMatchObject({
+		style: styled!.style,
+		hyperlink: 'https://example.com',
+	});
 });
 
 test('raw Kitty graphics expose renderer-ready copied placement metadata', async () => {
@@ -106,7 +137,7 @@ test('raw Kitty graphics expose renderer-ready copied placement metadata', async
 		0, // transparent
 	]);
 	const payload = Buffer.from(pixels).toString('base64');
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: [
@@ -154,7 +185,7 @@ test('raw Kitty graphics expose renderer-ready copied placement metadata', async
 test('inspected unplaced Kitty images survive later snapshots without retaining pixels', async () => {
 	const pixels = new Uint8Array([255, 0, 0, 255]);
 	const payload = Buffer.from(pixels).toString('base64');
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: node,
 			args: [
@@ -164,12 +195,13 @@ test('inspected unplaced Kitty images survive later snapshots without retaining 
 			trace: 'off',
 		},
 		async (terminal) => {
-			await expectTerminal(terminal).toHaveShown(
-				(snapshot) => snapshot.graphics.generation !== '0',
-			);
+			await terminal.revisions.collect({
+				since: 0,
+				until: (snapshot) => snapshot.graphics.generation !== '0',
+			});
 			const inspected = await terminal.graphics.inspectImage(42);
 			expect(inspected?.sha256).toBe(createHash('sha256').update(pixels).digest('hex'));
-			await expectTerminal(terminal.getByText('later')).toBePresent();
+			await terminal.screen.findByText('later');
 			expect(terminal.screen.getKittyImage(42)).toEqual(inspected);
 			expect('data' in terminal.screen.getKittyImage(42)!).toBe(false);
 		},
@@ -177,7 +209,7 @@ test('inspected unplaced Kitty images survive later snapshots without retaining 
 });
 
 test('revision collection reports timeout distinctly from process exit', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{ command: node, args: ['-e', 'setTimeout(() => process.exit(0), 200)'], trace: 'off' },
 		async (terminal) => {
 			await expect(
@@ -185,4 +217,55 @@ test('revision collection reports timeout distinctly from process exit', async (
 			).rejects.toBeInstanceOf(TerminalAssertionError);
 		},
 	);
+});
+
+test('a receipt recovers overwritten output and collection stops at its first match', async () => {
+	await using terminal = await createTerminal();
+	const { appIO, keyboard, revisions, screen } = terminal;
+	appIO.input.on('data', () => {
+		appIO.output.write('\rSaving');
+		appIO.output.write('\rSaved ');
+	});
+	appIO.output.write('Ready');
+	const since = await keyboard.press('Enter');
+	await screen.findByText('Saved');
+	const visited: string[] = [];
+	const result = await revisions.collect({
+		since,
+		until: (snapshot) => {
+			const text = snapshot.lines[0]!.text.trim();
+			visited.push(text);
+			return text === 'Saving';
+		},
+	});
+	expect(visited).toEqual(['Saving']);
+	expect(result.revisions).toHaveLength(1);
+	expect(screen.queryByText('Saving')).toBeNull();
+});
+
+test('collection after EOF still checks retained revisions before reporting exit', async () => {
+	await withTerminal(
+		{ command: '/bin/sh', args: ['-c', 'printf Done'], trace: 'off' },
+		async ({ process: child, revisions }) => {
+			await child.waitForExit();
+			const result = await revisions.collect({
+				since: 0,
+				until: (snapshot) => snapshot.lines[0]!.text.includes('Done'),
+			});
+			expect(result.revisions).toHaveLength(1);
+			await expect(
+				revisions.collect({ since: 0, until: () => false, timeoutMs: 50 }),
+			).rejects.toBeInstanceOf(ProcessExitedError);
+		},
+	);
+});
+
+test('history reads the lines that have left the visible screen', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 2 } });
+	terminal.appIO.output.write('first\r\nsecond\r\nthird\r\nfourth');
+	expect(terminal.screen.queryByText('first')).toBeNull();
+	expect(terminal.screen.getByText('third').bounds.row).toBe(0);
+	const { lines } = await terminal.history.read();
+	expect(lines.map((line) => line.text.trim())).toEqual(['first', 'second']);
+	expect('scrollback' in terminal.screen).toBe(false);
 });

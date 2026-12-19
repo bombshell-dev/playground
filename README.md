@@ -10,6 +10,10 @@ pnpm install
 pnpm playground # returns an example selector
 ```
 
+## Terminal testing
+
+Start with [Ghostwright](experiments/ghostwright/README.md) to test terminal apps with injected streams or a real PTY.
+
 ## Support
 
 Having trouble? Get help in the official [Bombshell Discord][discord].

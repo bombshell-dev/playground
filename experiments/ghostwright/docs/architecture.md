@@ -1,9 +1,8 @@
 # Architecture
 
-Ghostwright combines two things a pipe-backed terminal harness cannot provide:
+Both connection types share Ghostty’s VT engine, input encoding, observation history, and query implementation. `createTerminal()` connects the engine to isolated Node streams. The application reads `appIO.input`, writes `appIO.output`, and can stop on `appIO.signal`. The test calls `terminal.run(app.main)` to start the application loop.
 
-1. A real Unix pseudoterminal for kernel TTY and process semantics
-2. Ghostty's production VT engine for terminal protocol and screen semantics
+`launchTerminal()` connects the engine to a Unix pseudoterminal. This path provides kernel TTY behavior, signals, and process lifecycle events.
 
 ```text
 Test runner / coding agent
@@ -53,12 +52,7 @@ The host performs only OS-facing work that `wasm32-freestanding` cannot perform:
 
 It does not parse VT sequences, maintain cells, encode input, or evaluate assertions.
 
-Two implementations are maintained side by side:
-
-- `native/pty-host-c`: packaged default, pure C compiled with Clang or `musl-gcc`
-- `native/pty-host-rust`: synchronous Rust candidate using `nix`, `minicbor`, and `thiserror`
-
-Both implement the same protocol and pass the same host/full Ghostwright contract. See [`../HOST-COMPARISON.md`](../HOST-COMPARISON.md).
+`native/pty-host-rust` is the sole implementation. It uses `nix`, `minicbor`, and `thiserror`, without Tokio. Nonblocking queues keep control commands responsive when a child stops reading or a client stops consuming output. Rust ownership includes a process-killing fallback when protocol failure prevents normal cleanup.
 
 ### Ghostty WASM
 
@@ -73,12 +67,35 @@ Ghostty is the sole authority for:
 - Key, focus, mouse, and paste encoding
 - Terminal query responses and effects
 
-JavaScript does not maintain a second CSI/OSC parser.
+JavaScript does not interpret terminal control sequences. It extracts only registered description OSC messages before forwarding ordinary bytes to Ghostty.
+
+## Backend boundary
+
+`CreateBackend` is `(options: BackendOptions) => Operation<TerminalBackend>`.
+The default `createGhosttyBackend` acquires the existing Ghostty WASM engine as
+an Effection resource and releases it with its scope, including late acquisition
+and initialization failure. Its returned functions close over that instance and
+reject use after release. The async session bridge owns a child scope, inheriting
+the Effection caller when present, and explicitly closes it after transport drain.
+The factory is explicit per session; there is no global backend registry.
+
+`write` and `resize` return one `BackendUpdate`: a detached screen snapshot and
+terminal effects. These operations, input encoding, and reads cannot suspend.
+That keeps each ordinary byte segment and its resulting screen atomic relative
+to registered OSC boundaries. Effects are values; session-owned queues deliver
+PTY responses without blocking parsing. Session clocks and revision numbering
+remain above the emulator boundary.
+
+Live PTY sessions, local appIO sessions and replay consume the same contract.
+The backend owns VT semantics; the shared output pipeline owns metadata pairing
+and freshness. Replay consumes snapshots but does not deliver terminal effects.
+Trace identity checks reject a different emulator/version before processing
+recorded output. Existing Ghostty traces retain their artifact hash check.
 
 ## Session resource tree
 
 ```text
-withTerminal / withTerminalAsync scope
+launchTerminal / withTerminal scope
 ├── Ghostty WASM instance
 ├── render state and input encoders
 ├── PTY-host subprocess
@@ -109,29 +126,86 @@ A 20-byte little-endian header contains:
 
 Control messages use deterministic CBOR. PTY `WRITE` and `OUTPUT` payloads remain raw bytes. Limits are enforced before allocation/action.
 
-Commands include handshake, spawn, write, resize, signal, and close. Events include output, process exit, PTY EOF, acknowledgement, and structured error.
+Commands include handshake, spawn, write, cancel-write, resize, signal, and close. Events include output, process exit, PTY EOF, acknowledgement, and structured error.
 
 The spawn barrier establishes and reports trusted PID/process-group information before application code can create descendants. Exec confirmation completes the public spawn operation.
+
+The host bounds queued PTY input at 4 MiB / 1,024 writes and protocol output at 8 MiB. It pauses PTY reads above 4 MiB of queued protocol output. Close and cancel-write commands can overtake blocked PTY input. Input completion acknowledges bytes accepted by the PTY, not application processing. Interrupted native writes report `GW_WRITE_INTERRUPTED` and their partial `bytesWritten` count. Cancellation removes only the unwritten remainder. Client disappearance triggers process cleanup; final protocol flushing has a one-second bound.
 
 ## Output and effects
 
 For each PTY-host output frame:
 
 1. Record raw offset and frame sequence.
-2. Write the complete frame once to the session's Ghostty instance.
-3. Copy synchronous terminal effects out of callbacks.
-4. Extract the Ghostty render grid and evaluate one revision boundary.
-5. Publish an immutable revision if observable state changed.
-6. Drain terminal effects in callback order.
-7. Serialize PTY-response writes with user actions.
+2. Split ordinary bytes and registered description OSC messages in stream order.
+3. Write each ordinary segment once to Ghostty and publish its screen observation.
+4. Decode each description with a pure extension decoder.
+5. Validate its frame sequence and pair it with the preceding immutable screen.
+6. Copy synchronous terminal effects out of callbacks.
+7. Queue PTY responses with user actions without blocking output parsing.
+
+Live sessions and replay share this pipeline. See [Scoped observations and assertions](scoped-execution.md) for the query, matcher, and capture layers.
 
 Ghostty callbacks never re-enter terminal write.
 
 Configured effects include PTY response, bell, title, working directory, enquiry, XTVERSION, size, color scheme, device attributes, and isolated clipboard writes.
 
+### Observing a live session
+
+Extensions can subscribe to `onOutput` to receive their own copy of each
+ordinary byte segment before the emulator processes it. Registered OSC
+descriptions stay with their decoder. A segment can include sensitive text
+and terminal controls, span only part of an escape sequence, or produce
+no new frame. Use `onFrame` for the resulting snapshots.
+
+`onAction` reports a mouse move as `{ kind: 'move', column, row }` after
+locator resolution. The coordinates are zero-based. Both streams and PTYs
+report the position even when mouse tracking is off and the application
+receives zero bytes. With tracking enabled, the same move produces one
+observer event and the terminal still sends its normal mouse report.
+
+### Display recordings
+
+The recorder stores the producing backend's name and version. For Ghostty
+the version identifies the WASM bytes by SHA-256. Portable replay accepts
+a different backend. Set `requireMatchingBackend: true` to reject a missing
+or different identity before processing events. Full trace replay always
+checks the backend. Use `trace.toRecording()` to extract a bounded display
+recording from the result of `replayTrace()`.
+
+`createRecorder()` subscribes to ordinary output, pointer actions and resizes. The resulting recording is JSON data. The event array defines order,
+including ties in elapsed milliseconds. A move carries the complete modifier
+state for that position. Omitted modifiers are released. Command/Super works
+for display-only hover when the app has mouse reporting disabled. Standard
+terminal mouse reports cannot encode that modifier.
+
+A replay frame pairs the latest screen with the last pointer action. Each
+`move`, `down`, `up` or `wheel` records its own resolved cell, even when the
+app receives zero bytes. Clicks consist of a press and release, drags include
+movement between them, and a wheel event carries signed row and column deltas.
+A resize that removes the cell clears the position. A held button remains
+down until release, even if the pointer moves back into view. Wheel feedback
+lasts for one event. Replay never sends input
+or terminal replies. Keystrokes and application state stay out of the recording.
+
+Ghostty starts with `screen.pointer.shape` set to `text`. Repeating that
+shape in an OSC 22 request leaves the screen unchanged. A shape change publishes a revision with no repainted rows and leaves visual
+settlement alone. The optional native renderer draws the overlay on its
+exported pixels. The host can apply its own overrides, such as a hand over
+a URL, which are outside the recorded application state.
+
+A recorder belongs to one session. Snapshots are detached, immutable prefixes.
+The recorder retains up to 4 MiB of output and 10,000 events. Beyond that,
+`snapshot()` fails explicitly and the live terminal continues running. A trace
+can be projected into the same format after OSC filtering. Only extensions with
+an OSC decoder need to be supplied to trace replay. Raw traces can still
+contain application input and private metadata.
+
 ## Snapshots and revisions
 
-The initial snapshot has sequence zero. Observable output, resize, and reset changes produce monotonic `ScreenRevision` records containing:
+Backends decode a `BackendScreen` with the grid, modes and other terminal state.
+Live sessions and replay use the same comparison to assign sequence numbers
+and visual change timestamps. The initial snapshot has sequence zero. Observable output, resize, and reset changes produce monotonic `ScreenRevision` records containing:
 
 - Cause and source frame
 - Monotonic timestamp
@@ -147,7 +221,7 @@ Visual convergence compares visible cells/styles, cursor, active buffer, and vie
 
 The PTY host emits one output frame for each successful OS read, up to 64 KiB. JavaScript processes frames serially and does not debounce or coalesce them.
 
-The kernel may combine application writes before the host reads. Ghostwright cannot recover a state overwritten inside one kernel-coalesced read and does not manufacture per-byte/parser-action revisions. A revision is a terminal-state boundary, not a claim that a user saw a separate pixel-rendered frame.
+The kernel may combine application writes before the host reads. Without a registered description boundary, Ghostwright cannot recover a state overwritten inside one kernel-coalesced read. It does not manufacture per-byte/parser-action revisions. A revision is a terminal-state boundary, not a claim that a user saw a separate pixel-rendered frame.
 
 ## Process lifecycle
 
@@ -181,8 +255,83 @@ Explicit overrides of profile-owned environment keys are rejected. Other explici
 
 ## Generated artifacts
 
-`dist/`, `artifacts/`, native candidate outputs, and Rust `target/` are generated and Git-ignored. Release jobs build them before packing. Consumers receive prebuilt WASM, terminfo, and four native hosts and do not need native toolchains.
+A local build includes the host for the current machine. Release verification requires all declared hosts. The package includes the WASM module, native binaries, compiled terminfo, and a manifest with checksums.
 
-Zig is required only to build upstream Ghostty WASM. The pure-C PTY host does not use a Zig wrapper or `zig cc`.
+Maintainers use pinned Zig for upstream Ghostty WASM and Cargo plus the target linker for the Rust host.
 
 Artifact metadata pins source commit, toolchains, build flags, protocol/binding versions, ABI layouts, and checksums. Independent verification checks files without rebuilding them.
+
+## Operation composition
+
+Keyboard execution has an explicit capability boundary in `src/operations.ts`.
+`KeyboardOperations` is the port contract. `createKeyboardOperations` accepts a
+driver and an ordered list of typed middleware; callers receive the composed
+facade. Each middleware receives the original argument tuple and a `next`
+continuation with the same result type. The first entry is outermost.
+
+The session adapter implements this contract using the existing PTY action
+machinery. Encoding, command serialization, action receipts, and shutdown guards
+remain in the session. Middleware can surround an operation's execution and
+cleanup, but the raw driver is not exposed by the resulting execution capability.
+Middleware is trusted application code: forwarding twice performs two actions;
+there is no implicit retry or exactly-once enforcement.
+
+`TerminalProgram<T>` is a function from `ExecutionOperations` to `Operation<T>`.
+`AsyncExecution.execute` executes a program in its owned scope; the Effection
+facade's `execute` invokes the same program in the caller's current scope. Both use
+the same composed keyboard operations. Native keyboard calls no longer travel
+through the Promise facade, so middleware can resolve the caller's Effection
+context. The driver combines current-operation cancellation with owner
+cancellation, including interruption of blocked PTY writes.
+
+`captureProgram(options, body)` wraps a continuation with the existing capture
+kernel. Recording subscribes before the body starts; completion still requires
+both the condition and the body, and the deadline bounds both. Capture-local
+keyboard middleware is appended inside inherited middleware and passed to nested
+captures. It does not modify the parent. Escaped child capabilities reject calls
+after the capture closes, and cleanup registered with `ensure` completes before cancellation
+returns. The existing callback capture APIs use the same inheritance rules.
+
+This first boundary covers keyboard operations and capture programs. Mouse,
+process, query, and graphics APIs retain their existing adapters. Driver injection
+is explicit; no scope-global port registry or experimental Effection API is needed.
+
+## Scope ownership and cancellation
+
+Native `withTerminal` creates an explicit `scoped` boundary. Delegating to a
+resource with `yield*` alone shares the caller's scope; it does not delimit the
+session lifetime. On success, failure, or halt, the session now drains and closes
+before control returns to the outer operation. `useSession` remains a lower-level
+resource whose lifetime intentionally belongs to the acquiring scope.
+
+| Boundary                                                           | Context and lifetime                                                                                                                                                  |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native keyboard operation / program                                | Child of the invoking scope; inherits current context and also observes terminal-owner cancellation.                                                                  |
+| Native Promise facade (queries, mouse, process, history, graphics) | Creates an invocation-local executor, so its async tasks belong to the caller's subtree instead of being siblings under the terminal owner.                           |
+| Async terminal methods                                             | Explicitly execute in the terminal/capture owner scope. A foreign Effection caller's context does not cross a Promise call automatically.                             |
+| Capture                                                            | Owns observation subscriptions, timers, callback tasks, and child capabilities. Local middleware is an explicit inherited list, not a dynamic Effection API registry. |
+| Backend scope                                                      | Explicit async bridge with an optional native parent for inherited context. The session keeps it alive through PTY output drain and explicitly awaits its release.    |
+
+`useAbortSignal` is itself a resource. Its abortion follows cleanup registration
+order, so cleanup must not assume that every signal is already aborted when it
+starts. Native Promise bridges pass an invocation signal to actual cancellable
+work. Cancelling only the Effection `call` would abandon the Promise while its
+subscriptions, timers, or input remained active. Screen queries, mouse
+actions, revision collection, and process-exit timeouts release their waits on
+abort as well. Synchronous snapshots remain evidence values and do not acquire
+new scopes.
+
+Middleware functions and `composeOperation` do not capture a `Scope`. Explicit
+owner binding exists only at the async facade; native invocation preserves the
+caller's context. Concurrent callers can shadow context values without affecting
+each other, and operation resources release before the action returns.
+
+For asynchronous middleware release, use `yield* ensure(function* () { ... })`.
+Effection 4.2 has characterized limitations around yielding `finally`: a halt
+arriving while a finally block is already yielding can skip its remaining work,
+and a yielding delegated finally can resume its caller after halt. Ghostwright
+does not claim to repair arbitrary user generators. Its framework-owned resource
+finalizers enter cleanup when their suspended resource is released; synchronous
+capture unsubscribe/stop paths do not yield. The ownership tests gate `ensure`
+cleanup and verify that repeated disposal and shutdown during an already-running
+release wait for completion.

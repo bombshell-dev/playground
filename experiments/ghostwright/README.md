@@ -1,153 +1,253 @@
 # Ghostwright
 
-Ghostwright blackbox-tests terminal CLIs and TUIs from the outside using a real Unix PTY and a dedicated upstream `libghostty-vt` WebAssembly instance. The application sees real TTY descriptors, raw/canonical input, dimensions, process-group signals, alternate screens, mouse modes, and terminal responses; it does not link Ghostwright or expose internals.
+**Test a terminal UI by using it.** Press a key, scroll a list, resize the window, and check what appeared on screen. Ghostwright runs your app against Ghostty’s terminal engine, so your tests can read the same text, colors, and cursor positions a user sees.
 
-## Give Ghostwright to a coding agent
+[Quickstart](#run-your-first-test) · [Examples](examples/) · [Queries](docs/choosing-assertions.md) · [Input](docs/interaction-recipes.md) · [Debugging](docs/debugging-failures.md)
 
-Install Ghostwright, then tell your agent:
+![A terminal theme picker. The highlight moves from Midnight to Lagoon to Orchid, then the prompt confirms “Applied Orchid”.](docs/theme.gif)
 
-> Read `node_modules/ghostwright/AGENTS.md`. Add outside-in blackbox tests for `<your command>`. Use the repository's existing test runner, visible terminal state only, no application instrumentation, and no fixed readiness sleeps. Run the focused tests and inspect Ghostwright artifacts before reporting failure.
+[Read the test](examples/in-process/theme.test.ts) · [View the theme picker](examples/in-process/theme.ts)
 
-Inside this repository:
+## Run your first test
 
-> Read `packages/ghostwright/AGENTS.md`, then blackbox test `<target command>` using Ghostwright's public API.
-
-Start with the [agent quickstart](docs/agent-quickstart.md) or prove your agent can [exit vi](examples/async/agent-closes-vi.test.ts).
-
-## Install
+With Node 24, install the latest [GitHub preview](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview)
+and run the bundled example from your project directory.
 
 ```sh
-npm install --save-dev ghostwright
-# or
-bun add --dev ghostwright
+npm install -D https://github.com/bombshell-dev/playground/releases/download/ghostwright-preview/ghostwright.tgz
+node node_modules/ghostwright/examples/first-test.mjs
 ```
 
-Consumers receive prebuilt WASM, terminfo, and the native host for each supported target. No C compiler, Rust, Zig, or Ghostty installation is required.
+The [example](examples/first-test.mjs) connects a readline prompt to Ghostwright,
+types a name, presses Enter and checks the greeting. Copy it into your project
+to try a different assertion. Import from `ghostwright` in your tests.
 
-## First async test
+The unscoped npm name belongs to another project. Use the GitHub URL with
+`npm install -D` or `pnpm add -D`. For a shared project, copy the **commit-pinned
+install command** from the [preview release notes](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview).
+The moving preview URL can change and invalidate an existing lockfile.
+
+The archive includes Ghostty's WASM engine for in-process tests.
+The workflow tests this same archive on Linux x64, Windows x64, and both
+Apple Silicon and Intel Macs. It bundles PTY hosts for Linux x64 and both
+Mac architectures. On Windows use `createTerminal()` and `appIO`. Launching
+a Windows command needs a ConPTY host, which Ghostwright doesn't have yet.
+For Linux arm64, [build locally](CONTRIBUTING.md#build-from-source).
+
+## Run the examples
+
+To work from source, install the [build prerequisites](CONTRIBUTING.md#build-from-source).
+
+From the Playground root, run these commands once to build the terminal engine and the local PTY host.
+
+```sh
+pnpm install --frozen-lockfile
+cd experiments/ghostwright
+bun run setup
+pnpm build
+```
+
+Try both connections with one command.
+
+```sh
+bun test examples/in-process/theme.test.ts examples/async/simple-cli.test.ts
+```
+
+[Using an earlier version of this experiment?](docs/migration.md)
+
+## Test a TUI in process
+
+Pass `terminal.appIO` to any app that accepts Node streams. Each test has its own input, output, and terminal state. Your process keeps its own stdin and stdout.
+
+Here’s the [theme picker](examples/in-process/theme.ts) above. All three names are always on screen, so the test checks **which one is bold** before pressing Enter.
 
 ```ts
-import { expect, test } from 'bun:test';
-import { expectTerminal, withTerminalAsync } from 'ghostwright';
+import { expect, test } from 'vitest';
+import 'ghostwright/vitest';
+import { createTerminal } from 'ghostwright';
+import { chooseTheme } from './theme.ts';
 
-test('interactive CLI', async () => {
-	await withTerminalAsync(
-		{
-			command: 'bun',
-			args: ['src/cli.ts'],
-			cwd: process.cwd(),
-			viewport: { columns: 80, rows: 24 },
-		},
-		async (terminal) => {
-			await expectTerminal(terminal.getByText('Ready')).toBePresent();
+test('apply a theme', async () => {
+	await using terminal = await createTerminal();
+	const { appIO, screen, keyboard } = terminal;
+	terminal.run(() => chooseTheme(appIO));
 
-			const action = await terminal.keyboard.press('Enter');
-			await expectTerminal(terminal).toHaveShownText('Working', {
-				since: action,
-			});
-			await expectTerminal(terminal.getByText('Complete')).toBeStable();
+	const selected = { style: { bold: true } };
+	await screen.findByText('Midnight', selected);
+	await keyboard.press('ArrowDown');
+	await screen.findByText('Lagoon', selected);
+	await keyboard.press('ArrowDown');
+	await screen.findByText('Orchid', selected);
+	await keyboard.press('Enter');
 
-			const status = await terminal.process.waitForExit();
-			expect(status.exitCode).toBe(0);
-		},
-	);
+	expect(await screen.findByText('Applied Orchid')).toBeVisible();
 });
 ```
 
-The callback owns the terminal. Normal return, throw, assertion failure, and cancellation close the PTY, sidecar, application process group, and WASM resources before the outer operation completes.
+`terminal.run` starts the app in the background. The app reads `appIO.input`, writes to `appIO.output`, and can stop on `appIO.signal`. On disposal, Ghostwright aborts the signal, ends input, and gives the app one second to finish cleanup.
 
-Effection users get the same operations and lifecycle through `withTerminal`; see the [Effection examples](examples/effection/).
+## Compare a screen across runs
 
-## Synchronization model
-
-Ghostwright assertions are revision-driven rather than polling-based:
-
-| Intent                                | API                 |
-| ------------------------------------- | ------------------- |
-| First visible appearance / readiness  | `toBePresent()`     |
-| Final visually settled state          | `toBeStable()`      |
-| Stable disappearance                  | `toBeAbsent()`      |
-| Compound stable screen condition      | `toSatisfy()`       |
-| Fleeting screen state after an action | `toHaveShown()`     |
-| Fleeting text after an action         | `toHaveShownText()` |
-
-Text locators are lazy, current-visible-viewport only, grapheme-aware, and strict. Zero matches wait; multiple matches fail with candidate geometry. Use `.nth()` or `.region()` to disambiguate deliberately.
-
-See [Choosing locators and assertions](docs/choosing-assertions.md).
-
-## Historical and graphics inspection
-
-Retained revision ranges use an explicit exclusive baseline, so animation tests can inspect the PTY-observed trajectory without claiming every application timer write was presented:
+With [Vitest or Jest](docs/test-runners.md#snapshot-a-terminal-screen), wait
+for the frame you care about and snapshot it once.
 
 ```ts
-const samples = terminal.screen.revisions({ since: action });
-const collection = await terminal.revisions.collect({
-	since: action,
-	until: (snapshot) => snapshot.lines.some((line) => line.text.includes('Complete')),
+await screen.findByText('Applied Orchid');
+expect(screen).toMatchScreenSnapshot('confirmation');
+```
+
+Review the terminal picture and cell ranges in your runner's `.snap` file.
+Changes to a color or a link destination show up even when the words stay
+the same. Use `toMatchTextSnapshot()` when only the text and layout matter.
+
+## Test a command in a real terminal
+
+Use a pseudoterminal (PTY) for a compiled binary, interactive shell, or any CLI that needs a real TTY. This complete test runs with Node’s built-in test runner and a POSIX shell.
+
+```js
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { withTerminal } from 'ghostwright';
+
+test('greet the visitor', async () => {
+	const options = {
+		command: '/bin/sh',
+		args: ['-c', `printf 'Name? '; read -r name; echo "Hello, $name!"`],
+	};
+
+	await withTerminal(options, async ({ screen, keyboard, process }) => {
+		await screen.findByText('Name?');
+		await keyboard.type('Ada');
+		await keyboard.press('Enter');
+
+		const greeting = await screen.findByText('Hello, Ada!');
+		assert.equal(greeting.text(), 'Hello, Ada!');
+		assert.equal((await process.waitForExit()).exitCode, 0);
+	});
 });
 ```
 
-Terminal scrollback is a serialized, bounded observation of Ghostty history; it does not search application-owned virtual history. Pages default to 200 rows (maximum 1,000), and generation guards prevent mixed pagination after output or reflow:
+Replace the command and arguments with your executable. Ghostwright launches it directly. Use `await using terminal = await launchTerminal(options)` when you want to own the session yourself. Both forms clean up the child process group and the emulator.
+
+## Read the screen
+
+Queries search visible terminal cells, one physical row at a time. A wide character can occupy two columns. A label overwritten by a redraw disappears from the current screen.
+
+| What you need       | One match                             | All matches                            |
+| ------------------- | ------------------------------------- | -------------------------------------- |
+| Require a match now | `screen.getByText('Open')`            | `screen.getAllByText('Open')`          |
+| Allow no matches    | `screen.queryByText('Open')` → `null` | `screen.queryAllByText('Open')` → `[]` |
+| Wait for a match    | `await screen.findByText('Open')`     | `await screen.findAllByText('Open')`   |
+
+Single-result queries require a unique match. Use `within`, `style`, or `exact` to narrow the search. Each result keeps a frozen view of the screen from that moment. Query again inside `waitFor` to check a changing value.
 
 ```ts
-const page = await terminal.history.read({ count: 200 });
-const matches = await terminal.history.findText('tool completed', { direction: 'newest-first' });
+const { keyboard, screen, waitFor } = terminal;
+await keyboard.press('Ctrl+s');
+await screen.findByText('Saved');
+await waitFor(() => expect(screen.queryByText('Saving…')).toBeNull());
 ```
 
-`ScreenSnapshot.graphics` exposes active-screen renderer-ready Kitty placement/image metadata. The shipped deterministic profile accepts bounded direct raw RGB/RGBA/gray transfers (64 MiB per screen by default), hashes decoded pixels, and rejects file/shared-memory media. PNG transport/playback support is not enabled in this artifact. Graphics inspection proves Ghostty accepted and prepared image data for rendering; it does not prove font/GPU-composited pixels.
+A **locator** is a reusable search. Pass it to `screen.getBy`, `queryBy`, `findBy`, their plural forms, or the mouse. Ghostwright resolves the target against the current screen when you act.
 
-## Documentation
+```ts
+import { textLocator } from 'ghostwright';
 
-- [Agent operational guide](AGENTS.md)
-- [Agent quickstart](docs/agent-quickstart.md)
-- [Choosing locators and assertions](docs/choosing-assertions.md)
-- [Interaction recipes](docs/interaction-recipes.md)
-- [Debugging failures and traces](docs/debugging-failures.md)
-- [Architecture](docs/architecture.md)
-- [Runnable async and Effection examples](examples/)
-- [C versus Rust PTY-host comparison](HOST-COMPARISON.md)
-- [Performance report](PERFORMANCE.md)
-
-## Compatibility
-
-- Node 22+
-- Bun 1.2+
-- Deno 2.2+
-- macOS and Linux
-- arm64 and x64
-
-Deno requires path-scoped read/run permissions for package artifacts and `--allow-env` for environment inheritance. Permission errors print the exact paths to grant.
-
-The deterministic profile uses `TERM=xterm-ghostty`, package-local terminfo, truecolor, Ghostwright program identity, a dark color scheme, 10×20 pixel cells, an 80×24 default viewport, and 10,000 rows of maximum scrollback. Explicit terminal-identity environment overrides are rejected.
-
-## Fidelity boundary
-
-A sidecar output frame is one OS PTY read, not a pixel-rendered frame. The kernel may combine application writes. Ghostwright never splits a read into artificial per-byte revisions and never coalesces separate host frames, but it cannot recover a state overwritten within one kernel-coalesced read.
-
-Ghostwright validates terminal-grid and PTY behavior. It does not validate fonts, shaping, rasterization, GPU output, or graphical occlusion.
-
-## Security
-
-Ghostwright is **not a sandbox**. Commands run directly, without an implicit shell, using the caller's filesystem, network, process, and credential permissions. Launch a shell explicitly only when shell syntax is intended.
-
-Failure tracing defaults to `retain-on-failure`. Common secret-like environment keys are redacted, and typed/pasted input can use `{ trace: "redact" }`, but application output and unmarked values may still contain secrets. Use `trace: "off"` for sensitive sessions.
-
-## Maintainer artifacts
-
-Generated `dist/`, `artifacts/`, Rust `target/`, and candidate host binaries are Git-ignored and assembled before packaging.
-
-The PTY host has two side-by-side implementations:
-
-- `native/pty-host-c`: packaged pure-C default, compiled with Apple Clang or native `musl-gcc`
-- `native/pty-host-rust`: synchronous Rust candidate using `nix`, `minicbor`, and `thiserror`
-
-```sh
-bun run build:host:c
-bun run build:host:rust
-bun run test:hosts
-bun run compare:hosts
+const { mouse, screen } = terminal;
+const results = textLocator('Search results');
+await screen.findBy(results);
+await mouse.wheel(results, { deltaRows: 3 });
+await mouse.click(textLocator('Open'));
 ```
 
-See [`HOST-COMPARISON.md`](HOST-COMPARISON.md). Zig remains pinned only because upstream Ghostty uses it to build `ghostty-vt.wasm`; the PTY host has no Zig wrapper or `zig cc` dependency.
+Input respects the app’s current terminal modes. The app must enable mouse reporting to receive clicks, drags, and wheel events. The [mouse recipes](docs/interaction-recipes.md#click-visible-text) show how to target text or terminal cells.
 
-Release jobs build native targets on matching runners, compile tracked terminfo, generate package output, and record checksums. `bun run verify:artifacts` independently checks hashes, protocol markers, WASM exports, and ABI layouts without rebuilding.
+Ghostty starts with the mouse pointer shape `text`. An app can change it
+with OSC 22 without changing any text on the screen. The text insertion
+cursor lives at `screen.current().cursor`.
+
+```ts
+await terminal.mouse.hover(textLocator('Open'));
+await terminal.waitFor(() => expect(terminal.screen.current().pointer.shape).toBe('pointer'));
+```
+
+The shape tells you what the terminal currently uses. If the app explicitly
+requests `text` while that shape is already active, the screen stays the
+same. Check `screen.rawOutput()` to verify the command itself.
+
+## Replay a terminal without starting the app
+
+A recorder works with both `createTerminal` and `launchTerminal`. Take a
+snapshot before cleanup to preserve the last application frame, or after
+cleanup to include the terminal restoration bytes.
+
+```ts
+import { createRecorder, createTerminal, replayRecording, textLocator } from 'ghostwright';
+
+const recorder = createRecorder();
+{
+	await using terminal = await createTerminal({ extensions: [recorder] });
+	terminal.appIO.output.write('see docs now');
+	await terminal.mouse.hover(textLocator('docs'), { control: true });
+}
+
+const recording = recorder.snapshot();
+for await (const { event, screen, pointer } of replayRecording(recording)) {
+	console.log(event.timestamp, screen.lines[0].text, pointer?.column);
+}
+```
+
+You can also call `recordingFor(screen)` while the terminal is open.
+It reads the same recorder, including mouse movements since the last redraw.
+Save with `JSON.stringify(recording)` and load with `parseRecording(json)`.
+To extract a recording from a PTY trace, call `(await replayTrace(path)).toRecording()`.
+Each capture includes its backend identity, initial viewport, output, resizes
+and mouse gestures. For an exact emulator match, use
+`replayRecording(recording, { requireMatchingBackend: true })`. By default
+you can replay the same recording on different backends.
+
+The recorder excludes keyboard input and private extension descriptions.
+**Output may still echo secrets.** Only replay trusted recordings.
+See [recording semantics](docs/architecture.md#display-recordings).
+
+## Read earlier output
+
+Screen queries cover the visible viewport. Use `await terminal.history.read()`
+to page through scrollback or `await terminal.history.findText('Ready')`
+to search earlier rows. Use `terminal.screen.revisions({ since })` to inspect
+changes to the visible grid since an action.
+
+## When a test fails
+
+Catch `GhostwrightError` from `ghostwright` to inspect the error code.
+For a specific error class, import it from `ghostwright/errors`.
+
+A timeout includes the last failed check, cursor position, and numbered rows. For example, a missing confirmation might leave this prompt on screen.
+
+```text
+waitFor timed out after 4000 ms: No region matched text "Saved"
+Screen 40×6 · cursor row 1, column 16
+0 │ Unsaved changes
+1 │ Overwrite? [yn]
+```
+
+For a PTY, `withTerminal` and the [Vitest fixture](docs/test-runners.md) also save a replayable trace on failure. A bare `await using` scope handles cleanup but cannot see an assertion thrown by the test body. Use `trace: 'on'` to keep every run or `trace: 'off'` for sensitive sessions.
+
+**Treat commands and artifacts as sensitive.** Commands run with your permissions. Traces can include application output, paths, and input. [Learn about redaction and replay](docs/debugging-failures.md).
+
+## Explore further
+
+- [Integrate Vitest, Jest, or Effection](docs/test-runners.md) and use your runner’s own assertions.
+- [Check styles, cursor position, and transient output](docs/choosing-assertions.md) across redraws.
+- [Capture a sequence](docs/scoped-execution.md) to check intermediate states during a redraw.
+- [Write a custom locator or matcher](docs/scoped-execution.md#matchers) and [extend keyboard or emulator behavior](docs/extensions.md).
+- [Give a coding agent a black-box testing workflow](AGENTS.md).
+- [Read the architecture](docs/architecture.md) or [build from source](CONTRIBUTING.md).
+
+## Runtime and platform notes
+
+Ghostwright is ESM. Runtime minimums are Node 22, Bun 1.2, or Deno 2.2. Use a toolchain that supports `await using`, or call `close()` in a `finally` block. Deno needs read access to package assets and, for PTYs, permission to run the host and inherit environment variables.
+
+In-process tests use bundled WebAssembly. PTY tests also need the native host for your platform. The PTY targets are Linux and macOS on x64 and arm64. Local development packages usually contain only the host they were built on.
+
+Assertions describe the terminal grid. Fonts and GPU rendering are outside the test. A PTY can combine several writes in one read, so only states that reach the emulator separately can be captured as distinct revisions.

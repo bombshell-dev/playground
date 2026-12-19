@@ -1,20 +1,21 @@
-# Ghostwright API examples
+# Ghostwright examples
 
-Both example suites automate the same interactive CLI so the two public API styles can be compared directly:
+Every example imports Ghostwright through its public entry points. From a [built checkout](../CONTRIBUTING.md), run one file with Bun or run all examples with `pnpm test:examples`.
 
-- [`async/simple-cli.test.ts`](async/simple-cli.test.ts) uses `withTerminalAsync` and promises.
-- [`effection/simple-cli.test.ts`](effection/simple-cli.test.ts) uses `withTerminal` and Effection operations.
-- [`async/agent-closes-vi.test.ts`](async/agent-closes-vi.test.ts) proves an async coding agent can exit vi.
-- [`effection/agent-closes-vi.test.ts`](effection/agent-closes-vi.test.ts) proves the same thing with structured concurrency.
-- [`async/bash-vi-roundtrip.test.ts`](async/bash-vi-roundtrip.test.ts) verifies Bash's primary screen survives a vi alternate-screen round trip.
-- [`effection/bash-vi-roundtrip.test.ts`](effection/bash-vi-roundtrip.test.ts) runs the same screen-restoration check with Effection.
-
-The vi examples use an isolated temporary HOME and a fixture marker, avoiding user configuration, welcome-screen, and locale assumptions. Linux CI installs `vim-tiny`; macOS uses its system vi.
-
-The simple CLI application under test is `/bin/sh`, which is present on every macOS and Linux host supported by Ghostwright. The shell is launched explicitly—Ghostwright never inserts an implicit shell. Its script uses only POSIX `printf` and `read` builtins, prompts for a name, and prints a greeting.
-
-Run all examples with:
+## Start with streams
 
 ```sh
-bun test packages/ghostwright/examples
+bun test examples/in-process/theme.test.ts
 ```
+
+The [theme picker](in-process/theme.ts) accepts ordinary Node streams. Its [test](in-process/theme.test.ts) follows the highlight across three rows, confirms the selection, and reads the result.
+
+## Drive a real command
+
+| Journey                                        | Async                                                | Effection                                                |
+| ---------------------------------------------- | ---------------------------------------------------- | -------------------------------------------------------- |
+| Answer a POSIX shell prompt                    | [simple-cli](async/simple-cli.test.ts)               | [simple-cli](effection/simple-cli.test.ts)               |
+| Open a file and quit vi                        | [agent-closes-vi](async/agent-closes-vi.test.ts)     | [agent-closes-vi](effection/agent-closes-vi.test.ts)     |
+| Check that Bash’s screen survives a vi session | [bash-vi-roundtrip](async/bash-vi-roundtrip.test.ts) | [bash-vi-roundtrip](effection/bash-vi-roundtrip.test.ts) |
+
+The shell examples explicitly launch `/bin/sh` or Bash. The vi tests use an isolated temporary home directory and a fixture marker to avoid depending on user configuration or a particular welcome screen.

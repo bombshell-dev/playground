@@ -24,8 +24,8 @@
 		"playground": "NODE_NO_WARNINGS=1 node --experimental-transform-types ./scripts/playground.ts",
 		"format": "bsh format",
 		"format:check": "bsh format --check",
-		"lint": "bsh lint .",
-		"test": "bsh test --exclude 'experiments/ghostwright/**'"
+		"lint": "pnpm --filter ghostwright typecheck && bsh lint .",
+		"test": "bsh test --exclude 'experiments/ghostwright/**' --exclude 'packages/recordings/**'"
 	},
 	"devDependencies": {
 		"@bomb.sh/args": "catalog:",
@@ -43,6 +43,16 @@
 			"name": "node",
 			"version": "22.14.0",
 			"onFail": "error"
+		}
+	},
+	"knip": {
+		"workspaces": {
+			"experiments/ghostwright": {
+				"entry": [
+					"src/index.ts",
+					"type-tests/*.ts"
+				]
+			}
 		}
 	}
 }

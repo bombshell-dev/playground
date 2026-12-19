@@ -1,13 +1,14 @@
-import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { pointerShapes } from './pointer.ts';
+import { callbackModule, freeze, type Exports, type LayoutMap } from './wasm-abi.ts';
+import type { TerminalEffect, BackendHistoryRow } from '../backend.ts';
+import { KittyGraphics } from './wasm-graphics.ts';
+import { artifactRoot, PACKAGE_VERSION, readManifest, readVerifiedAsset } from '../assets.ts';
+import { FUNCTIONAL_KEYS } from '../keys.ts';
 import type {
 	CellStyle,
-	KittyGraphicsSnapshot,
-	KittyImageSnapshot,
-	KittyPlacementSnapshot,
 	ScreenCell,
 	ScreenLine,
-	ScreenSnapshot,
+	BackendScreen,
 	TerminalModes,
 	Viewport,
 	KeyName,
@@ -17,78 +18,9 @@ import type {
 } from '../types.ts';
 import { AssetIntegrityError, GhostwrightError } from '../errors.ts';
 
-type Fn = (...args: any[]) => number;
-type Exports = Record<string, Fn> & {
-	memory: WebAssembly.Memory;
-	__indirect_function_table: WebAssembly.Table;
-};
-type LayoutMap = Record<
-	string,
-	{
-		size: number;
-		fields: Record<string, { offset: number; size: number; type: string }>;
-	}
->;
 const encoder = new TextEncoder(),
 	decoder = new TextDecoder();
 
-function unsignedLeb(value: number): number[] {
-	const bytes: number[] = [];
-	do {
-		let byte = value & 0x7f;
-		value >>>= 7;
-		if (value) byte |= 0x80;
-		bytes.push(byte);
-	} while (value);
-	return bytes;
-}
-function callbackModule(parameterCount: number, returnsInt = false): WebAssembly.Module {
-	const section = (id: number, payload: number[]) => [
-			id,
-			...unsignedLeb(payload.length),
-			...payload,
-		],
-		name = (value: string) => {
-			const bytes = [...encoder.encode(value)];
-			return [...unsignedLeb(bytes.length), ...bytes];
-		},
-		type = [
-			1,
-			0x60,
-			...unsignedLeb(parameterCount),
-			...Array.from({ length: parameterCount }, () => 0x7f),
-			returnsInt ? 1 : 0,
-			...(returnsInt ? [0x7f] : []),
-		],
-		imported = [1, ...name('env'), ...name('callback'), 0, 0],
-		exported = [1, ...name('callback'), 0, 0];
-	return new WebAssembly.Module(
-		Uint8Array.from([
-			0x00,
-			0x61,
-			0x73,
-			0x6d,
-			0x01,
-			0x00,
-			0x00,
-			0x00,
-			...section(1, type),
-			...section(2, imported),
-			...section(7, exported),
-		]),
-	);
-}
-
-export type TerminalEffect =
-	| { type: 'write-pty'; data: Uint8Array }
-	| { type: 'bell' }
-	| { type: 'title' }
-	| { type: 'working-directory' }
-	| { type: 'clipboard-write'; data: string };
-interface HistoryRow {
-	line: ScreenLine;
-	kittyVirtualPlaceholder: boolean;
-}
 const defaultStyle: CellStyle = Object.freeze({
 	bold: false,
 	italic: false,
@@ -102,23 +34,26 @@ const defaultStyle: CellStyle = Object.freeze({
 	foreground: Object.freeze({ kind: 'default' as const }),
 	background: Object.freeze({ kind: 'default' as const }),
 });
-let compiled: Promise<WebAssembly.Module> | undefined;
-async function moduleFor(url: URL) {
-	return (compiled ??= WebAssembly.compile(await readFile(url)));
+
+interface GhosttyBuild {
+	layouts?: LayoutMap;
+	module: WebAssembly.Module;
+	version: string;
+	commit: string;
 }
-function freeze<T>(value: T): T {
-	// Typed arrays are mutable buffers by design and cannot be frozen when nonempty.
-	if (ArrayBuffer.isView(value)) return value;
-	if (value && typeof value === 'object' && !Object.isFrozen(value)) {
-		Object.freeze(value);
-		for (const v of Object.values(value)) freeze(v);
-	}
-	return value;
+
+async function compileGhostty(): Promise<GhosttyBuild> {
+	const lock = await readManifest();
+	const version = lock.artifacts['artifacts/ghostty-vt.wasm'].sha256;
+	const bytes = await readVerifiedAsset(`${artifactRoot}ghostty-vt.wasm`, version);
+	return { module: await WebAssembly.compile(bytes), version, commit: lock.ghostty.commit };
 }
+let compiled: Promise<GhosttyBuild> | undefined;
+
+/** One isolated terminal instance backed by the package’s verified Ghostty build. */
 export class GhosttyWasmTerminal {
 	#e!: Exports;
 	#terminal = 0;
-	#formatter = 0;
 	#renderState = 0;
 	#rowIterator = 0;
 	#rowIteratorHolder = 0;
@@ -135,95 +70,97 @@ export class GhosttyWasmTerminal {
 	#callbackInstances: WebAssembly.Instance[] = [];
 	#effects: TerminalEffect[] = [];
 	#clipboard = '';
-	#sequence = 0;
-	#started = performance.now();
-	#lastVisual = 0;
-	#previous = '';
-	#kittySupported = false;
-	#kittyStorageLimit = 0;
-	// Metadata is immutable and may be structurally shared by retained revisions.
-	// Decoded pixel copies deliberately never enter this cache.
-	#images = new Map<string, KittyImageSnapshot>();
-	#currentImageKeys = new Set<string>();
-	#inspectedImageIds = new Set<number>();
-	private constructor(viewport: Required<Viewport>) {
+	graphics!: KittyGraphics;
+	private constructor(
+		viewport: Required<Viewport>,
+		private readonly build: GhosttyBuild,
+	) {
 		this.#viewport = viewport;
 	}
-	static async create(viewport: Required<Viewport>, storageLimitBytes = 64 * 1024 * 1024) {
-		const self = new GhosttyWasmTerminal(viewport);
-		const url = new URL(
-			import.meta.url.includes('/dist/')
-				? '../artifacts/ghostty-vt.wasm'
-				: '../../artifacts/ghostty-vt.wasm',
-			import.meta.url,
-		);
-		let mod: WebAssembly.Module;
-		try {
-			mod = await moduleFor(url);
-		} catch (cause) {
-			throw new AssetIntegrityError(`Unable to load ${url.pathname}`, { cause });
-		}
-		const instance = await WebAssembly.instantiate(mod, { env: { log() {} } });
-		self.#e = instance.exports as unknown as Exports;
-		self.#initialize(storageLimitBytes);
-		return self;
+	get version(): string {
+		return this.build.version;
 	}
-	#view() {
+	static async create(
+		viewport: Required<Viewport>,
+		storageLimitBytes = 64 * 1024 * 1024,
+	): Promise<GhosttyWasmTerminal> {
+		const loading = (compiled ??= compileGhostty());
+		let build: GhosttyBuild;
+		try {
+			build = await loading;
+		} catch (cause) {
+			if (compiled === loading) compiled = undefined;
+			if (cause instanceof AssetIntegrityError) throw cause;
+			throw new AssetIntegrityError(`Unable to load ${artifactRoot}ghostty-vt.wasm`, { cause });
+		}
+		const self = new GhosttyWasmTerminal(viewport, build);
+		const instance = await WebAssembly.instantiate(build.module, { env: { log() {} } });
+		// The pinned, hash-checked module supplies this C ABI. WebAssembly's
+		// standard typings do not describe individual exported signatures.
+		self.#e = instance.exports as Exports;
+		try {
+			self.#initialize(storageLimitBytes);
+			return self;
+		} catch (error) {
+			self.free();
+			throw error;
+		}
+	}
+	#view(): DataView<ArrayBuffer> {
 		return new DataView(this.#e.memory.buffer);
 	}
-	#bytes() {
+	#bytes(): Uint8Array<ArrayBuffer> {
 		return new Uint8Array(this.#e.memory.buffer);
 	}
-	#opaque() {
+	#opaque(): number {
 		const p = this.#e.ghostty_wasm_alloc_opaque();
 		if (!p) throw new AssetIntegrityError('WASM allocation failed');
 		this.#opaqueAllocations.push(p);
 		return p;
 	}
-	#alloc(n: number) {
-		const p = this.#e.ghostty_wasm_alloc_u8_array(n);
+	#alloc(n: number): number {
+		const p = this.#e.ghostty_wasm_alloc(n);
 		if (!p) throw new AssetIntegrityError('WASM allocation failed');
 		this.#allocations.push({ pointer: p, size: n });
 		return p;
 	}
-	#release(pointer: number, size: number) {
-		this.#e.ghostty_wasm_free_u8_array(pointer, size);
+	#release(pointer: number, size: number): void {
+		this.#e.ghostty_wasm_free(pointer, size);
 		const index = this.#allocations.findIndex((item) => item.pointer === pointer);
 		if (index >= 0) this.#allocations.splice(index, 1);
 	}
-	#readTypeLayouts() {
+	#readTypeLayouts(): LayoutMap {
 		const pointer = this.#e.ghostty_type_json();
 		const bytes = this.#bytes();
 		let end = pointer;
 		while (end < bytes.length && bytes[end] !== 0) end++;
 		try {
-			return JSON.parse(decoder.decode(bytes.subarray(pointer, end))) as LayoutMap;
+			const metadata = JSON.parse(decoder.decode(bytes.subarray(pointer, end)));
+			if (metadata.schema !== 1 || metadata.abi?.pointer_size !== 4 || !metadata.types)
+				throw new AssetIntegrityError('Expected the wasm32 ABI manifest');
+			return metadata.types as LayoutMap;
 		} catch (cause) {
 			throw new AssetIntegrityError('Unable to decode libghostty-vt ABI metadata', { cause });
 		}
 	}
-	#initialize(storageLimitBytes: number) {
-		this.#layouts = this.#readTypeLayouts();
-		const terminalLayout = this.#layouts.GhosttyTerminalOptions;
-		if (!terminalLayout || terminalLayout.size !== 8)
-			throw new AssetIntegrityError('Unexpected GhosttyTerminalOptions ABI layout');
-		const out = this.#opaque(),
-			opts = this.#alloc(terminalLayout.size),
-			d = this.#view();
-		d.setUint16(opts, this.#viewport.columns, true);
-		d.setUint16(opts + 2, this.#viewport.rows, true);
-		d.setUint32(opts + 4, 10000, true);
-		if (this.#e.ghostty_terminal_new(0, out, opts) !== 0)
+	#initialize(storageLimitBytes: number): void {
+		this.#layouts = this.build.layouts ??= this.#readTypeLayouts();
+		const out = this.#opaque();
+		if (this.#e.ghostty_terminal_new(0, out, this.#viewport.columns, this.#viewport.rows) !== 0)
 			throw new AssetIntegrityError('ghostty_terminal_new failed');
 		this.#terminal = this.#view().getUint32(out, true);
 		const capability = this.#alloc(1);
+		let supported: boolean;
 		try {
-			this.#kittySupported =
-				this.#e.ghostty_build_info(2, capability) === 0 && this.#view().getUint8(capability) !== 0;
+			supported =
+				this.#e.ghostty_build_info(
+					this.#layouts.GhosttyBuildInfo.values.KITTY_GRAPHICS,
+					capability,
+				) === 0 && this.#view().getUint8(capability) !== 0;
 		} finally {
 			this.#release(capability, 1);
 		}
-		if (!this.#kittySupported)
+		if (!supported)
 			throw new AssetIntegrityError(
 				'ghostty-vt.wasm was built without the required Kitty graphics capability',
 			);
@@ -236,9 +173,24 @@ export class GhosttyWasmTerminal {
 			const limit = this.#alloc(8);
 			try {
 				this.#view().setBigUint64(limit, BigInt(storageLimitBytes), true);
-				if (this.#e.ghostty_terminal_set(this.#terminal, 15, limit) !== 0)
+				if (
+					this.#e.ghostty_terminal_set(
+						this.#terminal,
+						this.#layouts.GhosttyTerminalOption.values.KITTY_IMAGE_STORAGE_LIMIT,
+						limit,
+					) !== 0
+				)
 					throw new AssetIntegrityError('Unable to configure Kitty image storage limit');
-				this.#kittyStorageLimit = storageLimitBytes;
+				this.graphics = new KittyGraphics(
+					{
+						exports: this.#e,
+						layouts: this.#layouts,
+						terminal: this.#terminal,
+						alloc: (size) => this.#alloc(size),
+						release: (ptr, size) => this.#release(ptr, size),
+					},
+					storageLimitBytes,
+				);
 			} finally {
 				this.#release(limit, 8);
 			}
@@ -253,18 +205,6 @@ export class GhosttyWasmTerminal {
 			) !== 0
 		)
 			throw new AssetIntegrityError('Unable to initialize Ghostty cell pixel geometry');
-		const fo = this.#opaque(),
-			o = this.#alloc(40),
-			v = this.#view();
-		v.setUint32(o, 40, true);
-		v.setUint32(o + 4, 0, true);
-		v.setUint8(o + 8, 0);
-		v.setUint8(o + 9, 0);
-		v.setUint32(o + 12, 24, true);
-		v.setUint32(o + 24, 12, true);
-		if (this.#e.ghostty_formatter_terminal_new(0, fo, this.#terminal, o) !== 0)
-			throw new AssetIntegrityError('ghostty_formatter_terminal_new failed');
-		this.#formatter = this.#view().getUint32(fo, true);
 		const renderStateOut = this.#opaque();
 		if (this.#e.ghostty_render_state_new(0, renderStateOut) !== 0)
 			throw new AssetIntegrityError('ghostty_render_state_new failed');
@@ -297,19 +237,18 @@ export class GhosttyWasmTerminal {
 		this.#mouseEvent = this.#view().getUint32(mouseEventOut, true);
 		this.#configureMouseSize();
 		this.#configureEffects();
-		this.#lastVisual = this.now();
 	}
-	now() {
-		return performance.now() - this.#started;
-	}
-	write(data: Uint8Array) {
+	write(data: Uint8Array): void {
 		if (!data.length) return;
 		const p = this.#alloc(data.length);
-		this.#bytes().set(data, p);
-		this.#e.ghostty_terminal_vt_write(this.#terminal, p, data.length);
-		this.#e.ghostty_wasm_free_u8_array(p, data.length);
+		try {
+			this.#bytes().set(data, p);
+			this.#e.ghostty_terminal_vt_write(this.#terminal, p, data.length);
+		} finally {
+			this.#release(p, data.length);
+		}
 	}
-	resize(v: Required<Viewport>) {
+	resize(v: Required<Viewport>): void {
 		this.#viewport = v;
 		if (this.#e.ghostty_terminal_resize(this.#terminal, v.columns, v.rows, 10, 20) !== 0)
 			throw new GhostwrightError({
@@ -324,7 +263,7 @@ export class GhosttyWasmTerminal {
 		parameterCount: number,
 		callback: (...args: number[]) => number | void,
 		returnsInt = false,
-	) {
+	): void {
 		const instance = new WebAssembly.Instance(callbackModule(parameterCount, returnsInt), {
 				env: { callback },
 			}),
@@ -337,15 +276,19 @@ export class GhosttyWasmTerminal {
 		if (this.#e.ghostty_terminal_set(this.#terminal, option, index) !== 0)
 			throw new AssetIntegrityError(`Unable to configure Ghostty terminal effect ${option}`);
 	}
-	#configureEffects() {
+	#configureEffects(): void {
+		const options = this.#layouts.GhosttyTerminalOption.values;
 		// oxlint-disable-next-line bombshell-dev/max-params -- ghostty write-pty callback API
-		this.#installCallback(1, 4, (_terminal, _userdata, data, length) => {
+		this.#installCallback(options.WRITE_PTY, 4, (_terminal, _userdata, data, length) => {
 			this.#effects.push({ type: 'write-pty', data: this.#bytes().slice(data, data + length) });
 		});
-		this.#installCallback(2, 2, () => this.#effects.push({ type: 'bell' }));
+		this.#installCallback(options.BELL, 2, () => this.#effects.push({ type: 'bell' }));
 		for (const [option, response] of [
-			[3, 'ghostwright'],
-			[4, 'ghostwright/0.1.0 libghostty-vt/f8041e849b36'],
+			[options.ENQUIRY, 'ghostwright'],
+			[
+				options.XTVERSION,
+				`ghostwright/${PACKAGE_VERSION} libghostty-vt/${this.build.commit.slice(0, 12)}`,
+			],
 		] as const) {
 			const bytes = encoder.encode(response),
 				data = this.#alloc(bytes.length),
@@ -357,15 +300,17 @@ export class GhosttyWasmTerminal {
 				view.setUint32(output + stringLayout.fields.len.offset, bytes.length, true);
 			});
 		}
-		this.#installCallback(5, 2, () => this.#effects.push({ type: 'title' }));
-		this.#installCallback(25, 2, () => this.#effects.push({ type: 'working-directory' }));
+		this.#installCallback(options.TITLE_CHANGED, 2, () => this.#effects.push({ type: 'title' }));
+		this.#installCallback(options.PWD_CHANGED, 2, () =>
+			this.#effects.push({ type: 'working-directory' }),
+		);
 		this.#installCallback(
-			6,
+			options.SIZE,
 			3,
 			// oxlint-disable-next-line bombshell-dev/max-params -- ghostty size report callback API
 			(_terminal, _userdata, output) => {
 				const layout = this.#layouts.GhosttySizeReportSize,
-					field = (name: string) => layout.fields[name].offset,
+					field = (name: string): number => layout.fields[name].offset,
 					view = this.#view();
 				view.setUint16(output + field('rows'), this.#viewport.rows, true);
 				view.setUint16(output + field('columns'), this.#viewport.columns, true);
@@ -376,16 +321,17 @@ export class GhosttyWasmTerminal {
 			true,
 		);
 		this.#installCallback(
-			7,
+			options.COLOR_SCHEME,
 			3,
-			// oxlint-disable-next-line bombshell-dev/max-params -- ghostty terminal mode query callback API
-			(_terminal, _userdata, _output) => {
+			// oxlint-disable-next-line bombshell-dev/max-params -- ghostty color scheme callback API
+			(_terminal, _userdata, output) => {
+				this.#view().setInt32(output, 1, true); // GHOSTTY_COLOR_SCHEME_DARK
 				return 1;
 			},
 			true,
 		);
 		this.#installCallback(
-			8,
+			options.DEVICE_ATTRIBUTES,
 			3,
 			// oxlint-disable-next-line bombshell-dev/max-params -- ghostty device attributes callback API
 			(_terminal, _userdata, output) => {
@@ -408,8 +354,18 @@ export class GhosttyWasmTerminal {
 			},
 			true,
 		);
+		// The reply is borrowed by Ghostty only for the duration of the callback.
+		const replyLayout = this.#layouts.GhosttyClipboardWriteReply;
+		const reply = this.#alloc(replyLayout.size);
+		this.#bytes().fill(0, reply, reply + replyLayout.size);
+		this.#view().setUint32(reply + replyLayout.fields.size.offset, replyLayout.size, true);
+		this.#view().setInt32(
+			reply + replyLayout.fields.result.offset,
+			this.#layouts.GhosttyClipboardWriteResult.values.SUCCESS,
+			true,
+		);
 		this.#installCallback(
-			26,
+			options.CLIPBOARD_WRITE,
 			3,
 			// oxlint-disable-next-line bombshell-dev/max-params -- ghostty clipboard write callback API
 			(_terminal, _userdata, write) => {
@@ -427,24 +383,24 @@ export class GhosttyWasmTerminal {
 					this.#clipboard = decoder.decode(this.#bytes().subarray(pointer, pointer + length));
 				}
 				this.#effects.push({ type: 'clipboard-write', data: this.#clipboard });
-				return 0;
+				const index = view.getUint32(write + writeLayout.fields.reply.offset, true);
+				this.#e.__indirect_function_table.get(index)(write, reply);
 			},
-			true,
 		);
 	}
-	takeEffects() {
+	takeEffects(): TerminalEffect[] {
 		return this.#effects.splice(0);
 	}
-	clipboard() {
+	clipboard(): string {
 		return this.#clipboard;
 	}
-	#configureMouseSize() {
+	#configureMouseSize(): void {
 		if (!this.#mouseEncoder) return;
 		const layout = this.#layouts.GhosttyMouseEncoderSize;
 		if (!layout) throw new AssetIntegrityError('Missing GhosttyMouseEncoderSize ABI metadata');
 		const pointer = this.#alloc(layout.size),
 			view = this.#view(),
-			field = (name: string) => layout.fields[name].offset;
+			field = (name: string): number => layout.fields[name].offset;
 		view.setUint32(pointer + field('size'), layout.size, true);
 		view.setUint32(pointer + field('screen_width'), this.#viewport.widthPixels, true);
 		view.setUint32(pointer + field('screen_height'), this.#viewport.heightPixels, true);
@@ -452,10 +408,14 @@ export class GhosttyWasmTerminal {
 		view.setUint32(pointer + field('cell_height'), 20, true);
 		for (const name of ['padding_top', 'padding_bottom', 'padding_right', 'padding_left'])
 			view.setUint32(pointer + field(name), 0, true);
-		this.#e.ghostty_mouse_encoder_setopt(this.#mouseEncoder, 2, pointer);
+		this.#e.ghostty_mouse_encoder_set(
+			this.#mouseEncoder,
+			this.#layouts.GhosttyMouseEncoderOption.values.SIZE,
+			pointer,
+		);
 		this.#release(pointer, layout.size);
 	}
-	#get(kind: number, size = 4) {
+	#get(kind: number, size = 4): number {
 		const p = this.#alloc(size);
 		try {
 			this.#e.ghostty_terminal_get(this.#terminal, kind, p);
@@ -468,32 +428,27 @@ export class GhosttyWasmTerminal {
 			this.#release(p, size);
 		}
 	}
-	mode(n: number) {
-		const p = this.#alloc(1);
+	mode(n: number): boolean {
+		const layout = this.#layouts.GhosttyTerminalModeConfig;
+		const p = this.#alloc(layout.size);
 		try {
+			this.#view().setUint16(p + layout.fields.mode.offset, n, true);
 			return (
-				this.#e.ghostty_terminal_mode_get(this.#terminal, n, p) === 0 &&
-				this.#view().getUint8(p) !== 0
+				this.#e.ghostty_terminal_get(
+					this.#terminal,
+					this.#layouts.GhosttyTerminalData.values.MODE,
+					p,
+				) === 0 && this.#view().getUint8(p + layout.fields.value.offset) !== 0
 			);
 		} finally {
-			this.#release(p, 1);
+			this.#release(p, layout.size);
 		}
 	}
-	text() {
-		const lp = this.#alloc(4);
-		let p = 0,
-			n = 0;
-		try {
-			this.#e.ghostty_formatter_format_buf(this.#formatter, 0, 0, lp);
-			n = this.#view().getUint32(lp, true);
-			if (!n) return '';
-			p = this.#alloc(n);
-			if (this.#e.ghostty_formatter_format_buf(this.#formatter, p, n, lp) !== 0) return '';
-			return decoder.decode(this.#bytes().slice(p, p + n));
-		} finally {
-			if (p) this.#release(p, n);
-			this.#release(lp, 4);
-		}
+	#activeBuffer(): BackendScreen['activeBuffer'] {
+		return this.#get(this.#layouts.GhosttyTerminalData.values.ACTIVE_SCREEN) ===
+			this.#layouts.GhosttyTerminalScreen.values.ALTERNATE
+			? 'alternate'
+			: 'primary';
 	}
 	modes(): TerminalModes {
 		const tracking = this.mode(1003)
@@ -527,12 +482,15 @@ export class GhosttyWasmTerminal {
 			focusReporting: this.mode(1004),
 			mouseTracking: tracking,
 			mouseFormat: format,
-			kittyKeyboardFlags: this.#get(8, 1),
-			alternateScreen: this.#get(6) === 1,
+			kittyKeyboardFlags: this.#get(
+				this.#layouts.GhosttyTerminalData.values.KITTY_KEYBOARD_FLAGS,
+				1,
+			),
+			alternateScreen: this.#activeBuffer() === 'alternate',
 			privateModes,
 		};
 	}
-	#renderGet(kind: number, size = 4) {
+	#renderGet(kind: number, size = 4): number {
 		const pointer = this.#alloc(size);
 		try {
 			if (this.#e.ghostty_render_state_get(this.#renderState, kind, pointer) !== 0) return 0;
@@ -546,24 +504,27 @@ export class GhosttyWasmTerminal {
 		}
 	}
 	#styleFromPointer(stylePointer: number): CellStyle {
-		const styleLayout = this.#layouts.GhosttyStyle,
-			view = this.#view();
+		// GhosttyStyleFlags packs eight booleans and a three-bit underline style.
+		const flags = this.#view().getUint16(
+			stylePointer + this.#layouts.GhosttyStyle.fields.flags.offset,
+			true,
+		);
 		return Object.freeze({
-			bold: view.getUint8(stylePointer + styleLayout.fields.bold.offset) !== 0,
-			italic: view.getUint8(stylePointer + styleLayout.fields.italic.offset) !== 0,
-			faint: view.getUint8(stylePointer + styleLayout.fields.faint.offset) !== 0,
-			blink: view.getUint8(stylePointer + styleLayout.fields.blink.offset) !== 0,
-			inverse: view.getUint8(stylePointer + styleLayout.fields.inverse.offset) !== 0,
-			invisible: view.getUint8(stylePointer + styleLayout.fields.invisible.offset) !== 0,
-			strikethrough: view.getUint8(stylePointer + styleLayout.fields.strikethrough.offset) !== 0,
-			overline: view.getUint8(stylePointer + styleLayout.fields.overline.offset) !== 0,
-			underline: view.getInt32(stylePointer + styleLayout.fields.underline.offset, true),
+			bold: (flags & 1) !== 0,
+			italic: (flags & 2) !== 0,
+			faint: (flags & 4) !== 0,
+			blink: (flags & 8) !== 0,
+			inverse: (flags & 16) !== 0,
+			invisible: (flags & 32) !== 0,
+			strikethrough: (flags & 64) !== 0,
+			overline: (flags & 128) !== 0,
+			underline: (flags >> 8) & 7,
 			foreground: this.#color(stylePointer, 'fg_color'),
 			background: this.#color(stylePointer, 'bg_color'),
 			underlineColor: this.#color(stylePointer, 'underline_color'),
 		});
 	}
-	#terminalString(kind: number) {
+	#terminalString(kind: number): string {
 		const layout = this.#layouts.GhosttyString,
 			pointer = this.#alloc(layout.size);
 		try {
@@ -576,14 +537,18 @@ export class GhosttyWasmTerminal {
 			this.#release(pointer, layout.size);
 		}
 	}
-	#color(stylePointer: number, fieldName: 'fg_color' | 'bg_color' | 'underline_color') {
+	#color(
+		stylePointer: number,
+		fieldName: 'fg_color' | 'bg_color' | 'underline_color',
+	): CellStyle['foreground'] {
 		const style = this.#layouts.GhosttyStyle,
 			color = this.#layouts.GhosttyStyleColor,
 			base = stylePointer + style.fields[fieldName].offset,
-			tag = this.#view().getInt32(base + color.fields.tag.offset, true),
+			tag = this.#view().getUint8(base + color.fields.tag.offset),
 			value = base + color.fields.value.offset;
-		if (tag === 1) return { kind: 'palette' as const, index: this.#view().getUint8(value) };
-		if (tag === 2)
+		if (tag === this.#layouts.GhosttyStyleColorTag.values.PALETTE)
+			return { kind: 'palette' as const, index: this.#view().getUint8(value) };
+		if (tag === this.#layouts.GhosttyStyleColorTag.values.RGB)
 			return {
 				kind: 'rgb' as const,
 				red: this.#view().getUint8(value),
@@ -592,13 +557,30 @@ export class GhosttyWasmTerminal {
 			};
 		return { kind: 'default' as const };
 	}
-	scrollbackRows() {
-		return this.#get(15);
+	#cellWidth(value: number): 0 | 1 | 2 {
+		const wide = this.#layouts.GhosttyCellWide.values;
+		if (value === wide.SPACER_TAIL || value === wide.SPACER_HEAD) return 0;
+		return value === wide.WIDE ? 2 : 1;
+	}
+	#hyperlink(ref: number, length: number): string | undefined {
+		this.#view().setUint32(length, 0, true);
+		this.#e.ghostty_grid_ref_hyperlink_uri(ref, 0, 0, length);
+		const size = this.#view().getUint32(length, true);
+		if (!size) return;
+		const buffer = this.#alloc(size);
+		try {
+			if (this.#e.ghostty_grid_ref_hyperlink_uri(ref, buffer, size, length) === 0)
+				return decoder.decode(this.#bytes().subarray(buffer, buffer + size));
+		} finally {
+			this.#release(buffer, size);
+		}
+	}
+	scrollbackRows(): number {
+		return this.#get(this.#layouts.GhosttyTerminalData.values.SCROLLBACK_ROWS);
 	}
 	/** Copies a bounded oldest-based scrollback range without moving Ghostty's viewport. */
-	history(start: number, count: number): readonly HistoryRow[] {
-		const total = this.#get(14),
-			available = this.#get(15),
+	history(start: number, count: number): readonly BackendHistoryRow[] {
+		const available = this.scrollbackRows(),
 			end = Math.min(available, start + count),
 			pointLayout = this.#layouts.GhosttyPoint,
 			coordinate = this.#layouts.GhosttyPointCoordinate,
@@ -612,32 +594,35 @@ export class GhosttyWasmTerminal {
 			style = this.#alloc(styleLayout.size),
 			graphemes = this.#alloc(256),
 			length = this.#alloc(4),
-			result: HistoryRow[] = [];
-		// `total` is deliberately read even though `available` determines the range:
-		// it exercises Ghostty's documented total/scrollback coordinate contract.
-		void total;
+			result: BackendHistoryRow[] = [];
 		try {
 			const view = this.#view(),
 				pointValue = point + pointLayout.fields.value.offset;
-			view.setInt32(point + pointLayout.fields.tag.offset, 3, true); // HISTORY
+			view.setInt32(
+				point + pointLayout.fields.tag.offset,
+				this.#layouts.GhosttyPointTag.values.HISTORY,
+				true,
+			);
 			for (let row = start; row < end; row++) {
 				const cells: ScreenCell[] = [];
 				view.setUint32(pointValue + coordinate.fields.y.offset, row, true);
 				view.setUint16(pointValue + coordinate.fields.x.offset, 0, true);
-				view.setUint32(ref + refLayout.fields.size.offset, refLayout.size, true);
 				let wrapped = false,
 					kittyVirtualPlaceholder = false;
 				if (this.#e.ghostty_terminal_grid_ref(this.#terminal, point, ref) === 0) {
 					this.#e.ghostty_grid_ref_row(ref, rawRow);
 					const rowValue = view.getBigUint64(rawRow, true);
-					this.#e.ghostty_row_get(rowValue, 1, value);
+					this.#e.ghostty_row_get(rowValue, this.#layouts.GhosttyRowData.values.WRAP, value);
 					wrapped = view.getUint8(value) !== 0;
-					this.#e.ghostty_row_get(rowValue, 7, value);
+					this.#e.ghostty_row_get(
+						rowValue,
+						this.#layouts.GhosttyRowData.values.KITTY_VIRTUAL_PLACEHOLDER,
+						value,
+					);
 					kittyVirtualPlaceholder = view.getUint8(value) !== 0;
 				}
 				for (let column = 0; column < this.#viewport.columns; column++) {
 					view.setUint16(pointValue + coordinate.fields.x.offset, column, true);
-					view.setUint32(ref + refLayout.fields.size.offset, refLayout.size, true);
 					let text = '',
 						width: 0 | 1 | 2 = 1,
 						continuation = false,
@@ -646,37 +631,19 @@ export class GhosttyWasmTerminal {
 					if (this.#e.ghostty_terminal_grid_ref(this.#terminal, point, ref) === 0) {
 						this.#e.ghostty_grid_ref_cell(ref, rawCell);
 						const cell = view.getBigUint64(rawCell, true);
-						this.#e.ghostty_cell_get(cell, 3, value);
+						this.#e.ghostty_cell_get(cell, this.#layouts.GhosttyCellData.values.WIDE, value);
 						const wide = view.getInt32(value, true);
-						continuation = wide === 2 || wide === 3;
-						width = continuation ? 0 : wide === 1 ? 2 : 1;
+						width = this.#cellWidth(wide);
+						continuation = width === 0;
 						view.setUint32(length, 0, true);
 						if (this.#e.ghostty_grid_ref_graphemes(ref, graphemes, 64, length) === 0) {
 							text = Array.from({ length: view.getUint32(length, true) }, (_, index) =>
 								String.fromCodePoint(view.getUint32(graphemes + index * 4, true)),
 							).join('');
 						}
-						view.setUint32(style + styleLayout.fields.size.offset, styleLayout.size, true);
 						if (this.#e.ghostty_grid_ref_style(ref, style) === 0)
 							cellStyle = this.#styleFromPointer(style);
-						view.setUint32(length, 0, true);
-						if (this.#e.ghostty_grid_ref_hyperlink_uri(ref, 0, 0, length) !== 0) {
-							const hyperlinkLength = view.getUint32(length, true);
-							if (hyperlinkLength) {
-								const buffer = this.#alloc(hyperlinkLength);
-								try {
-									if (
-										this.#e.ghostty_grid_ref_hyperlink_uri(ref, buffer, hyperlinkLength, length) ===
-										0
-									)
-										hyperlink = decoder.decode(
-											this.#bytes().subarray(buffer, buffer + hyperlinkLength),
-										);
-								} finally {
-									this.#release(buffer, hyperlinkLength);
-								}
-							}
-						}
+						hyperlink = this.#hyperlink(ref, length);
 					}
 					cells.push(
 						Object.freeze({
@@ -715,245 +682,7 @@ export class GhosttyWasmTerminal {
 				this.#release(pointer, size);
 		}
 	}
-	#kittyImage(graphics: number, id: number): KittyImageSnapshot | undefined {
-		if (!this.#kittySupported) return undefined;
-		const image = this.#e.ghostty_kitty_graphics_image(graphics, id);
-		if (!image) return undefined;
-		const output = this.#alloc(8);
-		const getU32 = (kind: number) => {
-			if (this.#e.ghostty_kitty_graphics_image_get(image, kind, output) !== 0) return 0;
-			return this.#view().getUint32(output, true);
-		};
-		try {
-			const imageId = getU32(1),
-				number = getU32(2),
-				width = getU32(3),
-				height = getU32(4),
-				formatValue = getU32(5),
-				compression = getU32(6),
-				dataPointer = getU32(7),
-				dataLength = getU32(8);
-			if (compression !== 0 || dataLength > this.#kittyStorageLimit)
-				throw new AssetIntegrityError('Invalid Kitty decoded image storage metadata');
-			this.#e.ghostty_kitty_graphics_image_get(image, 9, output);
-			const generation = this.#view().getBigUint64(output, true).toString(),
-				key = `${imageId}:${generation}`,
-				cached = this.#images.get(key);
-			if (cached) return cached;
-			const data = this.#bytes().slice(dataPointer, dataPointer + dataLength),
-				format = (['rgb', 'rgba', 'png', 'gray-alpha', 'gray'] as const)[formatValue];
-			if (!format || format === 'png')
-				throw new AssetIntegrityError('Invalid Kitty decoded image format');
-			const snapshot = freeze({
-				id: imageId,
-				number,
-				generation,
-				width,
-				height,
-				format,
-				compression: 'none' as const,
-				dataLength,
-				sha256: createHash('sha256').update(data).digest('hex'),
-			});
-			this.#images.set(key, snapshot);
-			return snapshot;
-		} finally {
-			this.#release(output, 8);
-		}
-	}
-	#pruneKittyImages() {
-		for (const key of this.#images.keys())
-			if (!this.#currentImageKeys.has(key)) this.#images.delete(key);
-	}
-	graphics(): KittyGraphicsSnapshot {
-		if (!this.#kittySupported)
-			return freeze({ supported: false, generation: '0', storageLimitBytes: 0, placements: [] });
-		const graphicsOutput = this.#alloc(4);
-		try {
-			if (this.#e.ghostty_terminal_get(this.#terminal, 30, graphicsOutput) !== 0)
-				throw new AssetIntegrityError('Kitty graphics capability disappeared from the terminal');
-			const graphics = this.#view().getUint32(graphicsOutput, true),
-				generationOutput = this.#alloc(8);
-			try {
-				if (this.#e.ghostty_kitty_graphics_get(graphics, 2, generationOutput) !== 0)
-					throw new AssetIntegrityError('Unable to read Kitty graphics generation');
-				const generation = this.#view().getBigUint64(generationOutput, true).toString(),
-					iteratorOutput = this.#alloc(4),
-					placements: KittyPlacementSnapshot[] = [];
-				try {
-					if (this.#e.ghostty_kitty_graphics_placement_iterator_new(0, iteratorOutput) !== 0)
-						throw new AssetIntegrityError('Unable to allocate Kitty placement iterator');
-					const iterator = this.#view().getUint32(iteratorOutput, true),
-						value = this.#alloc(4),
-						render = this.#alloc(48);
-					try {
-						if (this.#e.ghostty_kitty_graphics_get(graphics, 1, iteratorOutput) !== 0)
-							throw new AssetIntegrityError('Unable to initialize Kitty placement iterator');
-						while (this.#e.ghostty_kitty_graphics_placement_next(iterator)) {
-							const get = (kind: number, signed = false) => {
-								if (this.#e.ghostty_kitty_graphics_placement_get(iterator, kind, value) !== 0)
-									throw new AssetIntegrityError(`Unable to read Kitty placement field ${kind}`);
-								return signed
-									? this.#view().getInt32(value, true)
-									: this.#view().getUint32(value, true);
-							};
-							const imageId = get(1),
-								virtual = get(3) !== 0,
-								image = this.#kittyImage(graphics, imageId);
-							if (!image) continue;
-							const z = get(12, true),
-								requestedSource = {
-									x: get(6),
-									y: get(7),
-									width: get(8),
-									height: get(9),
-								},
-								imageHandle = this.#e.ghostty_kitty_graphics_image(graphics, imageId);
-							let renderInfoAvailable = false;
-							if (!virtual && imageHandle) {
-								this.#view().setUint32(render, 48, true);
-								// Geometry can be unavailable for an individual placement (for
-								// example, after an unsupported protocol edge case). It is
-								// observational state, not an artifact-integrity failure.
-								renderInfoAvailable =
-									this.#e.ghostty_kitty_graphics_placement_render_info(
-										iterator,
-										imageHandle,
-										this.#terminal,
-										render,
-									) === 0;
-							}
-							const visible = renderInfoAvailable && this.#view().getUint8(render + 28) !== 0,
-								placement = freeze({
-									imageId,
-									placementId: get(2),
-									imageGeneration: image.generation,
-									image,
-									virtual,
-									z,
-									layer:
-										z < -1_073_741_824
-											? ('below-background' as const)
-											: z < 0
-												? ('below-text' as const)
-												: ('above-text' as const),
-									offset: { xPixels: get(4), yPixels: get(5) },
-									requestedGrid: { columns: get(10), rows: get(11) },
-									...(renderInfoAvailable
-										? {
-												renderedGrid: {
-													columns: this.#view().getUint32(render + 12, true),
-													rows: this.#view().getUint32(render + 16, true),
-												},
-												renderedPixels: {
-													width: this.#view().getUint32(render + 4, true),
-													height: this.#view().getUint32(render + 8, true),
-												},
-											}
-										: {}),
-									viewport: visible
-										? {
-												column: this.#view().getInt32(render + 20, true),
-												row: this.#view().getInt32(render + 24, true),
-												visible,
-											}
-										: { visible: false },
-									source: renderInfoAvailable
-										? {
-												x: this.#view().getUint32(render + 32, true),
-												y: this.#view().getUint32(render + 36, true),
-												width: this.#view().getUint32(render + 40, true),
-												height: this.#view().getUint32(render + 44, true),
-											}
-										: requestedSource,
-								} satisfies KittyPlacementSnapshot);
-							placements.push(placement);
-						}
-					} finally {
-						this.#e.ghostty_kitty_graphics_placement_iterator_free(iterator);
-						this.#release(value, 4);
-						this.#release(render, 48);
-					}
-				} finally {
-					this.#release(iteratorOutput, 4);
-				}
-				const currentImageKeys = new Set(
-					placements.map((placement) => `${placement.imageId}:${placement.imageGeneration}`),
-				);
-				// Placement iteration cannot enumerate unplaced images. Revalidate
-				// explicitly inspected IDs against the active Ghostty storage so they
-				// remain cache-visible until deleted or replaced.
-				for (const id of this.#inspectedImageIds) {
-					const image = this.#kittyImage(graphics, id);
-					if (image) currentImageKeys.add(`${image.id}:${image.generation}`);
-					else this.#inspectedImageIds.delete(id);
-				}
-				this.#currentImageKeys = currentImageKeys;
-				this.#pruneKittyImages();
-				return freeze({
-					supported: true,
-					generation,
-					storageLimitBytes: this.#kittyStorageLimit,
-					placements: Object.freeze(placements),
-				});
-			} finally {
-				this.#release(generationOutput, 8);
-			}
-		} finally {
-			this.#release(graphicsOutput, 4);
-		}
-	}
-	inspectImage(id: number) {
-		const graphics = this.#alloc(4);
-		try {
-			if (!this.#kittySupported || this.#e.ghostty_terminal_get(this.#terminal, 30, graphics) !== 0)
-				return undefined;
-			const image = this.#kittyImage(this.#view().getUint32(graphics, true), id);
-			if (image) {
-				this.#inspectedImageIds.add(id);
-				this.#currentImageKeys.add(`${image.id}:${image.generation}`);
-			}
-			this.#pruneKittyImages();
-			return image;
-		} finally {
-			this.#release(graphics, 4);
-		}
-	}
-	copyImageData(id: number) {
-		const graphics = this.#alloc(4);
-		try {
-			if (!this.#kittySupported || this.#e.ghostty_terminal_get(this.#terminal, 30, graphics) !== 0)
-				return undefined;
-			const image = this.inspectImage(id);
-			if (!image) return undefined;
-			const handle = this.#e.ghostty_kitty_graphics_image(
-				this.#view().getUint32(graphics, true),
-				id,
-			);
-			if (!handle) return undefined;
-			const output = this.#alloc(8);
-			try {
-				if (
-					this.#e.ghostty_kitty_graphics_image_get(handle, 7, output) !== 0 ||
-					this.#e.ghostty_kitty_graphics_image_get(handle, 8, output + 4) !== 0
-				)
-					return undefined;
-				const pointer = this.#view().getUint32(output, true),
-					length = this.#view().getUint32(output + 4, true);
-				return this.#bytes().slice(pointer, pointer + length);
-			} finally {
-				this.#release(output, 8);
-			}
-		} finally {
-			this.#release(graphics, 4);
-		}
-	}
-	cachedImage(id: number) {
-		return [...this.#images.entries()].find(
-			([key, image]) => image.id === id && this.#currentImageKeys.has(key),
-		)?.[1];
-	}
-	snapshot(cause?: 'pty-output' | 'resize' | 'reset') {
+	snapshot(): BackendScreen {
 		const pointLayout = this.#layouts.GhosttyPoint,
 			coordinateLayout = this.#layouts.GhosttyPointCoordinate,
 			refLayout = this.#layouts.GhosttyGridRef,
@@ -980,16 +709,39 @@ export class GhosttyWasmTerminal {
 		try {
 			const view = this.#view(),
 				pointValueOffset = pointLayout.fields.value.offset;
-			view.setInt32(point + pointLayout.fields.tag.offset, 1, true);
-			for (const [index, key] of [1, 2, 7, 9].entries())
+			view.setInt32(
+				point + pointLayout.fields.tag.offset,
+				this.#layouts.GhosttyPointTag.values.VIEWPORT,
+				true,
+			);
+			const rowFields = this.#layouts.GhosttyRenderStateRowCellsData.values;
+			const cellFields = this.#layouts.GhosttyCellData.values;
+			const rowData = this.#layouts.GhosttyRenderStateRowData.values;
+			const tags = this.#layouts.GhosttyCellContentTag.values;
+			for (const [index, key] of [
+				rowFields.RAW,
+				rowFields.STYLE,
+				rowFields.SELECTED,
+				rowFields.GRAPHEMES_UTF8,
+			].entries())
 				view.setInt32(rowKeys + index * 4, key, true);
 			for (const [index, pointer] of [rawCell, style, value, buffer].entries())
 				view.setUint32(rowValues + index * 4, pointer, true);
-			for (const [index, key] of [2, 3, 7].entries())
+			for (const [index, key] of [
+				cellFields.CONTENT_TAG,
+				cellFields.WIDE,
+				cellFields.HAS_HYPERLINK,
+			].entries())
 				view.setInt32(cellKeys + index * 4, key, true);
 			for (const [index, pointer] of [contentTagValue, wideValuePointer, hyperlinkValue].entries())
 				view.setUint32(cellValues + index * 4, pointer, true);
-			if (this.#e.ghostty_render_state_get(this.#renderState, 4, this.#rowIteratorHolder) !== 0)
+			if (
+				this.#e.ghostty_render_state_get(
+					this.#renderState,
+					this.#layouts.GhosttyRenderStateData.values.ROW_ITERATOR,
+					this.#rowIteratorHolder,
+				) !== 0
+			)
 				throw new GhostwrightError({
 					code: 'GW_RENDER_INIT_FAILED',
 					message: 'Unable to initialize Ghostty render row iterator',
@@ -997,14 +749,20 @@ export class GhosttyWasmTerminal {
 			for (let row = 0; row < this.#viewport.rows; row++) {
 				const cells: ScreenCell[] = [];
 				if (!this.#e.ghostty_render_state_row_iterator_next(this.#rowIterator)) break;
-				if (this.#e.ghostty_render_state_row_get(this.#rowIterator, 3, this.#rowCellsHolder) !== 0)
+				if (
+					this.#e.ghostty_render_state_row_get(
+						this.#rowIterator,
+						rowData.CELLS,
+						this.#rowCellsHolder,
+					) !== 0
+				)
 					throw new GhostwrightError({
 						code: 'GW_RENDER_ROW_FAILED',
 						message: `Unable to read Ghostty render row ${row}`,
 					});
-				this.#e.ghostty_render_state_row_get(this.#rowIterator, 2, rawRow);
+				this.#e.ghostty_render_state_row_get(this.#rowIterator, rowData.RAW, rawRow);
 				const rowValue = view.getBigUint64(rawRow, true);
-				this.#e.ghostty_row_get(rowValue, 1, value);
+				this.#e.ghostty_row_get(rowValue, this.#layouts.GhosttyRowData.values.WRAP, value);
 				const wrapped = view.getUint8(value) !== 0;
 				for (let column = 0; column < this.#viewport.columns; column++) {
 					if (!this.#e.ghostty_render_state_row_cells_next(this.#rowCells)) break;
@@ -1031,38 +789,25 @@ export class GhosttyWasmTerminal {
 							message: `Unable to decode Ghostty cell ${column},${row}`,
 						});
 					const wideValue = view.getInt32(wideValuePointer, true),
-						continuation = wideValue === 2 || wideValue === 3,
-						width: 0 | 1 | 2 = continuation ? 0 : wideValue === 1 ? 2 : 1,
+						width = this.#cellWidth(wideValue),
+						continuation = width === 0,
 						textLength = view.getUint32(buffer + bufferLayout.fields.len.offset, true),
 						text =
 							textLength > 0
 								? decoder.decode(this.#bytes().subarray(textBuffer, textBuffer + textLength))
 								: '';
 
-					view.setUint32(style + styleLayout.fields.size.offset, styleLayout.size, true);
-					let cellStyle: CellStyle = Object.freeze({
-						bold: view.getUint8(style + styleLayout.fields.bold.offset) !== 0,
-						italic: view.getUint8(style + styleLayout.fields.italic.offset) !== 0,
-						faint: view.getUint8(style + styleLayout.fields.faint.offset) !== 0,
-						blink: view.getUint8(style + styleLayout.fields.blink.offset) !== 0,
-						inverse: view.getUint8(style + styleLayout.fields.inverse.offset) !== 0,
-						invisible: view.getUint8(style + styleLayout.fields.invisible.offset) !== 0,
-						strikethrough: view.getUint8(style + styleLayout.fields.strikethrough.offset) !== 0,
-						overline: view.getUint8(style + styleLayout.fields.overline.offset) !== 0,
-						underline: view.getInt32(style + styleLayout.fields.underline.offset, true),
-						foreground: this.#color(style, 'fg_color'),
-						background: this.#color(style, 'bg_color'),
-						underlineColor: this.#color(style, 'underline_color'),
-					});
+					const selected = view.getUint8(value) !== 0;
+					let cellStyle = this.#styleFromPointer(style);
 					const contentTag = view.getInt32(contentTagValue, true);
-					if (contentTag === 2) {
-						this.#e.ghostty_cell_get(cellValue, 10, value);
+					if (contentTag === tags.BG_COLOR_PALETTE) {
+						this.#e.ghostty_cell_get(cellValue, cellFields.COLOR_PALETTE, value);
 						cellStyle = Object.freeze({
 							...cellStyle,
 							background: { kind: 'palette' as const, index: view.getUint8(value) },
 						});
-					} else if (contentTag === 3) {
-						this.#e.ghostty_cell_get(cellValue, 11, value);
+					} else if (contentTag === tags.BG_COLOR_RGB) {
+						this.#e.ghostty_cell_get(cellValue, cellFields.COLOR_RGB, value);
 						cellStyle = Object.freeze({
 							...cellStyle,
 							background: {
@@ -1073,8 +818,6 @@ export class GhosttyWasmTerminal {
 							},
 						});
 					}
-					const selected = view.getUint8(value) !== 0;
-
 					let hyperlink: string | undefined;
 					if (view.getUint8(hyperlinkValue) !== 0) {
 						view.setUint16(
@@ -1083,29 +826,8 @@ export class GhosttyWasmTerminal {
 							true,
 						);
 						view.setUint32(point + pointValueOffset + coordinateLayout.fields.y.offset, row, true);
-						view.setUint32(ref + refLayout.fields.size.offset, refLayout.size, true);
 						if (this.#e.ghostty_terminal_grid_ref(this.#terminal, point, ref) === 0) {
-							view.setUint32(length, 0, true);
-							this.#e.ghostty_grid_ref_hyperlink_uri(ref, 0, 0, length);
-							const hyperlinkLength = view.getUint32(length, true);
-							if (hyperlinkLength > 0) {
-								const hyperlinkBuffer = this.#alloc(hyperlinkLength);
-								try {
-									if (
-										this.#e.ghostty_grid_ref_hyperlink_uri(
-											ref,
-											hyperlinkBuffer,
-											hyperlinkLength,
-											length,
-										) === 0
-									)
-										hyperlink = decoder.decode(
-											this.#bytes().subarray(hyperlinkBuffer, hyperlinkBuffer + hyperlinkLength),
-										);
-								} finally {
-									this.#release(hyperlinkBuffer, hyperlinkLength);
-								}
-							}
+							hyperlink = this.#hyperlink(ref, length);
 						}
 					}
 					cells.push(
@@ -1180,58 +902,44 @@ export class GhosttyWasmTerminal {
 			] as const)
 				this.#release(pointer, size);
 		}
-		const shapeValue = this.#renderGet(10),
-			cursor = {
-				column: this.#renderGet(15, 2),
-				row: this.#renderGet(16, 2),
-				visible: this.#renderGet(11, 1) !== 0 && this.#renderGet(14, 1) !== 0,
-				shape:
-					shapeValue === 0
-						? ('bar' as const)
-						: shapeValue === 2
-							? ('underline' as const)
-							: ('block' as const),
-				blinking: this.#renderGet(12, 1) !== 0,
-			},
-			activeBuffer = this.#get(6) === 1 ? ('alternate' as const) : ('primary' as const),
-			visualState = JSON.stringify([lines, cursor, activeBuffer, this.#viewport]),
-			visual = visualState !== this.#previous;
-		if (visual) this.#lastVisual = this.now();
-		if (cause && visual) this.#sequence++;
-		this.#previous = visualState;
-		const workingDirectory = this.#terminalString(13);
+		const data = this.#layouts.GhosttyTerminalData.values;
+		const render = this.#layouts.GhosttyRenderStateData.values;
+		const styles = this.#layouts.GhosttyCursorStyle.values;
+		const pointerShape = pointerShapes[this.#get(data.MOUSE_SHAPE)];
+		if (!pointerShape) throw new AssetIntegrityError('Unknown Ghostty mouse pointer shape');
+		const shape = this.#renderGet(render.CURSOR_VISUAL_STYLE);
+		const cursor = {
+			column: this.#renderGet(render.CURSOR_VIEWPORT_X, 2),
+			row: this.#renderGet(render.CURSOR_VIEWPORT_Y, 2),
+			visible:
+				this.#renderGet(render.CURSOR_VISIBLE, 1) !== 0 &&
+				this.#renderGet(render.CURSOR_VIEWPORT_HAS_VALUE, 1) !== 0,
+			shape:
+				shape === styles.BAR
+					? ('bar' as const)
+					: shape === styles.UNDERLINE
+						? ('underline' as const)
+						: ('block' as const),
+			blinking: this.#renderGet(render.CURSOR_BLINKING, 1) !== 0,
+		};
+		const activeBuffer = this.#activeBuffer();
+		const workingDirectory = this.#terminalString(data.PWD);
 		return freeze({
-			sequence: this.#sequence,
-			timestamp: this.now(),
-			lastVisualChangeAt: this.#lastVisual,
 			viewport: this.#viewport,
 			activeBuffer,
-			graphics: this.graphics(),
+			graphics: this.graphics.snapshot(),
+			pointer: { shape: pointerShape },
 			cursor,
 			lines,
 			modes: this.modes(),
-			title: this.#terminalString(12),
+			title: this.#terminalString(data.TITLE),
 			...(workingDirectory ? { workingDirectory } : {}),
-		} satisfies ScreenSnapshot);
+		} satisfies BackendScreen);
 	}
-	encodeKey(input: KeyName | KeyPress) {
+	encodeKey(input: KeyName | KeyPress): Uint8Array<ArrayBuffer> {
 		const event = typeof input === 'string' ? { key: input } : input,
 			name = event.key,
-			functional: Record<string, number> = {
-				Backspace: 53,
-				Enter: 58,
-				Tab: 64,
-				Delete: 68,
-				End: 69,
-				Home: 71,
-				PageDown: 73,
-				PageUp: 74,
-				ArrowDown: 75,
-				ArrowLeft: 76,
-				ArrowRight: 77,
-				ArrowUp: 78,
-				Escape: 120,
-			};
+			functional: Record<string, number> = FUNCTIONAL_KEYS;
 		let key = functional[name] ?? 0,
 			text = '';
 		const functionMatch = /^F(\d+)$/.exec(name);
@@ -1239,28 +947,35 @@ export class GhosttyWasmTerminal {
 			const number = Number(functionMatch[1]);
 			if (number >= 1 && number <= 25) key = 120 + number;
 		} else if ([...name].length === 1) {
-			const codepoint = name.codePointAt(0)!;
 			if (/[a-z]/i.test(name)) key = 20 + name.toLowerCase().charCodeAt(0) - 97;
 			else if (/\d/.test(name)) key = 6 + Number(name);
 			text = event.shift ? name.toUpperCase() : name;
-			this.#e.ghostty_key_event_set_unshifted_codepoint(
-				this.#keyEvent,
-				name.toLowerCase().codePointAt(0) ?? codepoint,
-			);
 		}
+		this.#e.ghostty_key_event_set_unshifted_codepoint(
+			this.#keyEvent,
+			text ? name.toLowerCase().codePointAt(0)! : 0,
+		);
 		let modifiers = 0;
 		if (event.shift) modifiers |= 1;
 		if (event.control) modifiers |= 2;
 		if (event.alt) modifiers |= 4;
 		if (event.super) modifiers |= 8;
-		this.#e.ghostty_key_event_set_action(this.#keyEvent, 1);
+		this.#e.ghostty_key_event_set_action(
+			this.#keyEvent,
+			this.#layouts.GhosttyKeyAction.values.PRESS,
+		);
 		this.#e.ghostty_key_event_set_key(this.#keyEvent, key);
 		this.#e.ghostty_key_event_set_mods(this.#keyEvent, modifiers);
+		// wasm32 passes GhosttyString by address. The event borrows its bytes until encoded.
 		const utf8 = encoder.encode(text),
-			utf8Pointer = utf8.length ? this.#alloc(utf8.length) : 0;
-		if (utf8.length) this.#bytes().set(utf8, utf8Pointer);
-		this.#e.ghostty_key_event_set_utf8(this.#keyEvent, utf8Pointer, utf8.length);
-		this.#e.ghostty_key_encoder_setopt_from_terminal(this.#keyEncoder, this.#terminal);
+			layout = this.#layouts.GhosttyString,
+			string = this.#alloc(layout.size + utf8.length),
+			data = string + layout.size;
+		this.#bytes().set(utf8, data);
+		this.#view().setUint32(string + layout.fields.ptr.offset, utf8.length ? data : 0, true);
+		this.#view().setUint32(string + layout.fields.len.offset, utf8.length, true);
+		this.#e.ghostty_key_event_set_utf8(this.#keyEvent, string);
+		this.#e.ghostty_key_encoder_set_from_terminal(this.#keyEncoder, this.#terminal);
 		const output = this.#alloc(256),
 			length = this.#alloc(4);
 		try {
@@ -1279,7 +994,9 @@ export class GhosttyWasmTerminal {
 				});
 			return this.#bytes().slice(output, output + this.#view().getUint32(length, true));
 		} finally {
-			if (utf8.length) this.#release(utf8Pointer, utf8.length);
+			this.#bytes().fill(0, string, data);
+			this.#e.ghostty_key_event_set_utf8(this.#keyEvent, string);
+			this.#release(string, layout.size + utf8.length);
 			this.#release(output, 256);
 			this.#release(length, 4);
 		}
@@ -1290,31 +1007,32 @@ export class GhosttyWasmTerminal {
 		point: Point,
 		options: MouseOptions = {},
 		anyButtonPressed = false,
-	) {
-		this.#e.ghostty_mouse_encoder_setopt_from_terminal(this.#mouseEncoder, this.#terminal);
+	): Uint8Array<ArrayBuffer> {
+		this.#e.ghostty_mouse_encoder_set_from_terminal(this.#mouseEncoder, this.#terminal);
 		this.#configureMouseSize();
+		const actions = this.#layouts.GhosttyMouseAction.values;
 		this.#e.ghostty_mouse_event_set_action(
 			this.#mouseEvent,
-			action === 'down' ? 0 : action === 'up' ? 1 : 2,
+			action === 'down' ? actions.PRESS : action === 'up' ? actions.RELEASE : actions.MOTION,
 		);
 		if (action === 'move' && !anyButtonPressed)
 			this.#e.ghostty_mouse_event_clear_button(this.#mouseEvent);
 		else {
+			const buttons = this.#layouts.GhosttyMouseButton.values;
 			const button =
 				typeof options.button === 'number'
 					? options.button
 					: options.button === 'middle'
-						? 3
+						? buttons.MIDDLE
 						: options.button === 'right'
-							? 2
-							: 1;
+							? buttons.RIGHT
+							: buttons.LEFT;
 			this.#e.ghostty_mouse_event_set_button(this.#mouseEvent, button);
 		}
 		let modifiers = 0;
 		if (options.shift) modifiers |= 1;
 		if (options.control) modifiers |= 2;
 		if (options.alt) modifiers |= 4;
-		if (options.super) modifiers |= 8;
 		this.#e.ghostty_mouse_event_set_mods(this.#mouseEvent, modifiers);
 		const positionLayout = this.#layouts.GhosttyMousePosition,
 			position = this.#alloc(positionLayout.size),
@@ -1325,8 +1043,12 @@ export class GhosttyWasmTerminal {
 		const pressed = this.#alloc(1),
 			output = this.#alloc(256),
 			length = this.#alloc(4);
-		view.setUint8(pressed, anyButtonPressed ? 1 : 0);
-		this.#e.ghostty_mouse_encoder_setopt(this.#mouseEncoder, 3, pressed);
+		this.#view().setUint8(pressed, anyButtonPressed ? 1 : 0);
+		this.#e.ghostty_mouse_encoder_set(
+			this.#mouseEncoder,
+			this.#layouts.GhosttyMouseEncoderOption.values.ANY_BUTTON_PRESSED,
+			pressed,
+		);
 		try {
 			if (
 				this.#e.ghostty_mouse_encoder_encode(
@@ -1349,7 +1071,7 @@ export class GhosttyWasmTerminal {
 			this.#release(length, 4);
 		}
 	}
-	encodePaste(text: string) {
+	encodePaste(text: string): Uint8Array<ArrayBuffer> {
 		const data = encoder.encode(text),
 			p = this.#alloc(data.length || 1),
 			lp = this.#alloc(4);
@@ -1371,7 +1093,7 @@ export class GhosttyWasmTerminal {
 			this.#release(out, n || 1);
 		}
 	}
-	encodeFocus(state: 'in' | 'out') {
+	encodeFocus(state: 'in' | 'out'): Uint8Array<ArrayBuffer> {
 		if (!this.mode(1004)) return new Uint8Array();
 		const out = this.#alloc(8),
 			lp = this.#alloc(4);
@@ -1384,7 +1106,7 @@ export class GhosttyWasmTerminal {
 			this.#release(lp, 4);
 		}
 	}
-	free() {
+	free(): void {
 		if (this.#mouseEvent) this.#e.ghostty_mouse_event_free(this.#mouseEvent);
 		if (this.#mouseEncoder) this.#e.ghostty_mouse_encoder_free(this.#mouseEncoder);
 		if (this.#keyEvent) this.#e.ghostty_key_event_free(this.#keyEvent);
@@ -1392,13 +1114,12 @@ export class GhosttyWasmTerminal {
 		if (this.#rowCells) this.#e.ghostty_render_state_row_cells_free(this.#rowCells);
 		if (this.#rowIterator) this.#e.ghostty_render_state_row_iterator_free(this.#rowIterator);
 		if (this.#renderState) this.#e.ghostty_render_state_free(this.#renderState);
-		if (this.#formatter) this.#e.ghostty_formatter_free(this.#formatter);
 		if (this.#terminal) this.#e.ghostty_terminal_free(this.#terminal);
 		for (const { pointer, size } of this.#allocations.splice(0))
-			this.#e.ghostty_wasm_free_u8_array(pointer, size);
+			this.#e.ghostty_wasm_free(pointer, size);
 		for (const pointer of this.#opaqueAllocations.splice(0))
 			this.#e.ghostty_wasm_free_opaque(pointer);
 		this.#mouseEvent = this.#mouseEncoder = this.#keyEvent = this.#keyEncoder = 0;
-		this.#rowCells = this.#rowIterator = this.#renderState = this.#formatter = this.#terminal = 0;
+		this.#rowCells = this.#rowIterator = this.#renderState = this.#terminal = 0;
 	}
 }

@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { expectTerminal, withTerminalAsync } from '../src/index.ts';
+import { withTerminal } from '../src/index.ts';
 
 test('user Control-C travels through PTY line discipline', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: '/bin/sh',
 			args: [
@@ -12,16 +12,16 @@ test('user Control-C travels through PTY line discipline', async () => {
 			trace: 'off',
 		},
 		async (terminal) => {
-			await expectTerminal(terminal.getByText('READY')).toBePresent();
+			await terminal.screen.findByText('READY');
 			await terminal.keyboard.press({ key: 'c', control: true });
-			await expectTerminal(terminal.getByText('INTERRUPTED')).toBePresent();
+			await terminal.screen.findByText('INTERRUPTED');
 			expect((await terminal.process.waitForExit()).exitCode).toBe(0);
 		},
 	);
 });
 
 test('raw Control-C remains input while administrative signals target the OS process', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: process.execPath,
 			args: [
@@ -31,12 +31,12 @@ test('raw Control-C remains input while administrative signals target the OS pro
 			trace: 'off',
 		},
 		async (terminal) => {
-			await expectTerminal(terminal.getByText('READY')).toBePresent();
+			await terminal.screen.findByText('READY');
 			await terminal.keyboard.press({ key: 'c', control: true });
-			await expectTerminal(terminal.getByText('RAW:03')).toBePresent();
+			await terminal.screen.findByText('RAW:03');
 			expect(terminal.process.status().state).toBe('running');
 			await terminal.process.signal('SIGTERM', 'child');
-			await expectTerminal(terminal.getByText('TERM')).toBePresent();
+			await terminal.screen.findByText('TERM');
 			expect((await terminal.process.waitForExit()).exitCode).toBe(0);
 		},
 	);
@@ -44,7 +44,7 @@ test('raw Control-C remains input while administrative signals target the OS pro
 
 test('natural direct-child exit drains and then owns a PTY-holding descendant', async () => {
 	const started = performance.now();
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: '/bin/sh',
 			args: ['-c', `node -e 'setInterval(()=>{}, 1000)' & child=$!; printf FINAL; exit 0`],
@@ -52,7 +52,7 @@ test('natural direct-child exit drains and then owns a PTY-holding descendant', 
 			trace: 'off',
 		},
 		async (terminal) => {
-			await expectTerminal(terminal.getByText('FINAL')).toBePresent();
+			await terminal.screen.findByText('FINAL');
 			const status = await terminal.process.waitForExit({ timeoutMs: 1_000 });
 			expect(status.exitCode).toBe(0);
 			expect(status.ptyEof).toBe(true);

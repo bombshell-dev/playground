@@ -10,15 +10,11 @@ After installing the package, give your coding agent this instruction:
 
 Inside this monorepo, use:
 
-> Read `packages/ghostwright/AGENTS.md`, then blackbox test `<target command>` using Ghostwright's public API.
+> Read `experiments/ghostwright/AGENTS.md`, then blackbox test `<target command>` using Ghostwright's public API.
 
-## Install
+## Use the local build
 
-```sh
-npm install --save-dev ghostwright
-# or
-bun add --dev ghostwright
-```
+Follow the [source build and local installation instructions](../CONTRIBUTING.md). The unscoped npm package named `ghostwright` belongs to another project.
 
 Supported runtimes and hosts:
 
@@ -63,10 +59,10 @@ Do not combine an executable and arguments into an implicit shell string.
 
 ```ts
 import { expect, test } from 'bun:test';
-import { expectTerminal, withTerminalAsync } from 'ghostwright';
+import { withTerminal } from 'ghostwright';
 
 test('CLI starts and accepts input', async () => {
-	await withTerminalAsync(
+	await withTerminal(
 		{
 			command: 'bun',
 			args: ['src/cli.ts'],
@@ -74,12 +70,12 @@ test('CLI starts and accepts input', async () => {
 			viewport: { columns: 80, rows: 24 },
 		},
 		async (terminal) => {
-			await expectTerminal(terminal.getByText('Ready')).toBePresent();
+			await terminal.screen.findByText('Ready');
 
 			await terminal.keyboard.type('hello');
 			await terminal.keyboard.press('Enter');
 
-			await expectTerminal(terminal.getByText('Received: hello')).toBeStable();
+			await terminal.screen.findByText('Received: hello', { settleMs: 100 });
 
 			const status = await terminal.process.waitForExit();
 			expect(status.exitCode).toBe(0);
@@ -97,22 +93,19 @@ bun test test/cli.blackbox.test.ts
 
 ## Node test runner
 
-Ghostwright assertions throw ordinary typed errors and require no runner plugin:
+Use Node’s built-in assertions directly with screen queries.
 
 ```ts
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { expectTerminal, withTerminalAsync } from 'ghostwright';
+import { withTerminal } from 'ghostwright';
 
 test('CLI help', async () => {
-	await withTerminalAsync(
-		{ command: 'node', args: ['dist/cli.js', '--help'] },
-		async (terminal) => {
-			await expectTerminal(terminal.getByText('Usage:')).toBePresent();
-			const status = await terminal.process.waitForExit();
-			assert.equal(status.exitCode, 0);
-		},
-	);
+	await withTerminal({ command: 'node', args: ['dist/cli.js', '--help'] }, async (terminal) => {
+		await terminal.screen.findByText('Usage:');
+		const status = await terminal.process.waitForExit();
+		assert.equal(status.exitCode, 0);
+	});
 });
 ```
 
@@ -146,15 +139,18 @@ Save the action receipt, assert the fleeting progress state from history, then a
 
 ```ts
 const action = await terminal.keyboard.press('Enter');
-await expectTerminal(terminal).toHaveShownText('Working', { since: action });
-await expectTerminal(terminal.getByText('Done')).toBeStable();
+await terminal.revisions.collect({
+	since: action,
+	until: (snapshot) => snapshot.lines.some((line) => line.text.includes('Working')),
+});
+await terminal.screen.findByText('Done', { settleMs: 100 });
 ```
 
 ### 4. Resize
 
 ```ts
 await terminal.resize({ columns: 100, rows: 30 });
-await expectTerminal(terminal.getByText('100x30')).toBeStable();
+await terminal.screen.findByText('100x30', { settleMs: 100 });
 ```
 
 Ghostwright uses real PTY resize and `SIGWINCH`; it does not inject synthetic resize bytes.
@@ -171,6 +167,22 @@ The vi examples prove Ghostwright is exercising raw input, alternate-screen rest
 - [`../examples/async/bash-vi-roundtrip.test.ts`](../examples/async/bash-vi-roundtrip.test.ts)
 
 The second example prints `hello world` in interactive Bash, enters vi's alternate screen, exits vi, and verifies Bash's primary screen still contains the original output.
+
+## Inspect what is on screen
+
+When an assertion is not enough and you need the underlying data, locators expose geometry and cells, and the screen exposes rectangles:
+
+```ts
+const match = terminal.screen.getByText('Name');
+match.bounds; // { column, row, width, height }
+match.cells(); // Screen cells with style information
+
+terminal.screen.current();
+terminal.screen.getCells({ column: 0, row: 7, width: 40, height: 3 });
+terminal.screen.getText({ column: 0, row: 7, width: 40, height: 3 });
+```
+
+Assertions inspect the returned evidence immediately. For a changing cursor, use `await terminal.waitFor(() => expect(terminal.screen.getByText('Name').cursor().inside).toBe(true))`.
 
 ## Next references
 

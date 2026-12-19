@@ -1,0 +1,13 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`a color change affects only the screen snapshot > status 1`] = `
+"12×2  cursor=block at 0:5  pointer=text
+
+0 │ Ready
+
+0:0-4 bold fg=palette:2"
+`;
+
+exports[`a color change affects only the screen snapshot 1`] = `"12×2  cursor=block at 0:0  pointer=text"`;
+
+exports[`a color change affects only the screen snapshot 2`] = `"Ready"`;

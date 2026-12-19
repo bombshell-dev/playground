@@ -1,0 +1,325 @@
+name: Ghostwright
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish this build as the Ghostwright preview after all platforms pass
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - 'experiments/ghostwright/**'
+      - 'packages/recordings/**'
+      - '.github/workflows/ghostwright.yml'
+      - 'pnpm-lock.yaml'
+      - 'pnpm-workspace.yaml'
+      - 'package.json'
+
+permissions:
+  contents: read
+
+env:
+  # Each entry names a package directory and a demoRecording() output.
+  RECORDINGS: ''
+
+jobs:
+  macos-hosts:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@dad1bfd3df957f44999b559dd69dc1671cb4e9ea # v4.2.1
+        with:
+          tool_versions: bun 1.3.9
+      - name: Build Apple Silicon and Intel PTY hosts
+        working-directory: experiments/ghostwright
+        run: |
+          cargo test --locked --manifest-path native/pty-host-rust/Cargo.toml
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          GHOSTWRIGHT_RUST_TARGET=aarch64-apple-darwin bun run build:host:rust
+          GHOSTWRIGHT_RUST_TARGET=x86_64-apple-darwin bun run build:host:rust
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostwright-macos-hosts
+          path: experiments/ghostwright/artifacts/pty-host-darwin-*
+          retention-days: 14
+          if-no-files-found: error
+
+  terminal-tests:
+    needs: macos-hosts
+    # Still collect Linux test results and recordings if the Mac build fails.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      artifact: ${{ steps.replays.outputs.artifact-id }}
+      preview: ${{ steps.preview.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@dad1bfd3df957f44999b559dd69dc1671cb4e9ea # v4.2.1
+        with:
+          tool_versions: |
+            node 24.22.0
+            pnpm 10.24.0
+            bun 1.3.9
+            zig 0.17.0
+      - run: pnpm install --frozen-lockfile
+      - run: rustup target add x86_64-unknown-linux-musl
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.macos-hosts.result == 'success'
+        with:
+          name: ghostwright-macos-hosts
+          path: experiments/ghostwright/artifacts
+      - name: Restore executable permissions before verifying both Mach-O binaries
+        if: needs.macos-hosts.result == 'success'
+        run: chmod +x experiments/ghostwright/artifacts/pty-host-darwin-{arm64,x64}
+      - name: Build Ghostty and test the PTY host
+        working-directory: experiments/ghostwright
+        run: |
+          bun run setup
+          cargo test --locked --manifest-path native/pty-host-rust/Cargo.toml
+          pnpm test:host
+      - name: Test streams, PTYs and runner integrations
+        working-directory: experiments/ghostwright
+        run: pnpm test
+      - name: Install and run the packaged example outside the workspace
+        working-directory: experiments/ghostwright
+        run: bash scripts/pack-preview.sh
+      - name: Upload the installable Ghostwright preview
+        id: preview
+        if: needs.macos-hosts.result == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostwright-preview
+          path: |
+            experiments/ghostwright/.cache/preview/ghostwright.tgz
+            experiments/ghostwright/.cache/preview/first-test.mjs
+            experiments/ghostwright/.cache/preview/runtime-smoke.mjs
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
+      - name: Install agg for GIF export
+        id: recorder
+        if: ${{ env.RECORDINGS != '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL --retry 3 https://github.com/asciinema/agg/releases/download/v1.9.0/agg-x86_64-unknown-linux-musl -o "$RUNNER_TEMP/bin/agg"
+          echo "ddcbf6ca044c8ac3a434dcb9ee89fb9e3be87209982b7c2adb55f782e8f0f390  $RUNNER_TEMP/bin/agg" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/agg"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Collect terminal recordings
+        if: ${{ !cancelled() && steps.recorder.outcome == 'success' }}
+        run: |
+          for demo in $RECORDINGS; do
+            package=${demo%/*}
+            name=${demo#*/}
+            mkdir -p "$RUNNER_TEMP/recordings/$package"
+            for file in packages/"$package"/.ghostwright/recordings/"$name".{cast,gif,failed}; do
+              if [[ -s "$file" ]]; then cp "$file" "$RUNNER_TEMP/recordings/$package/"; fi
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: replays
+        if: ${{ !cancelled() && steps.recorder.outcome == 'success' }}
+        with:
+          name: ghostwright-recordings
+          path: ${{ runner.temp }}/recordings/
+          retention-days: 14
+          if-no-files-found: error
+      - name: Summarize terminal recordings
+        if: ${{ !cancelled() && steps.replays.outcome == 'success' }}
+        env:
+          DOWNLOAD: ${{ steps.replays.outputs.artifact-url }}
+        working-directory: ${{ runner.temp }}/recordings
+        run: |
+          {
+            echo '## Ghostwright recordings'
+            echo "[Download GIFs and asciicasts]($DOWNLOAD)"
+            echo
+            echo '| Test | Frames | Export |'
+            echo '| --- | ---: | --- |'
+            missing=0
+            for test in $RECORDINGS; do
+              if [[ -s "$test.cast" && -s "$test.gif" ]]; then
+                echo "| $test | $(( $(wc -l < "$test.cast") - 1 )) | GIF + cast |"
+              else
+                echo "| $test | — | Incomplete |"
+                missing=1
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$missing"
+
+  preview-tests:
+    needs: terminal-tests
+    # A later demo failure should not prevent us testing the uploaded package.
+    if: ${{ !cancelled() && needs.terminal-tests.outputs.preview != '' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      # Use only the downloaded files so workspace packages cannot mask missing assets.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ghostwright-preview
+      - run: npm install --ignore-scripts --no-audit --no-fund --save-dev ./ghostwright.tgz
+      - run: node --test first-test.mjs runtime-smoke.mjs
+
+  publish-preview:
+    needs: [macos-hosts, terminal-tests, preview-tests]
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' && inputs.publish &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency: ghostwright-preview
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.terminal-tests.outputs.preview }}
+          path: ${{ runner.temp }}/preview
+          merge-multiple: true
+      - name: Publish the tested archive to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash experiments/ghostwright/scripts/publish-preview.sh "$RUNNER_TEMP/preview"
+
+  failure-comment:
+    needs: [terminal-tests, preview-tests]
+    if: >-
+      ${{ !cancelled() && github.event_name == 'pull_request' && !github.event.repository.private &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    # Serialize updates to the shared recordings ref across PRs.
+    concurrency:
+      group: ghostwright-recordings
+      queue: max
+    steps:
+      # No checkout. The publisher only reads the current run's known demo files.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ needs.terminal-tests.result == 'failure' && needs.terminal-tests.outputs.artifact != '' }}
+        with:
+          name: ghostwright-recordings
+          path: ${{ runner.temp }}/recordings
+      - name: Show failed demos on the pull request
+        if: ${{ env.RECORDINGS != '' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PASSED: ${{ needs.terminal-tests.result == 'success' && needs.preview-tests.result == 'success' }}
+          ARTIFACT: ${{ needs.terminal-tests.outputs.artifact }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const repo = context.repo;
+            const { number, head } = context.payload.pull_request;
+            const issue = { ...repo, issue_number: number };
+            const marker = '<!-- ghostwright-failure:v1 -->';
+            const run = `${context.serverUrl}/${repo.owner}/${repo.repo}/actions/runs/${context.runId}`;
+            const passed = process.env.PASSED === 'true';
+            async function currentHead() {
+              const { data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number });
+              return pr.state === 'open' && pr.head.sha === head.sha;
+            }
+            if (!await currentHead()) return;
+
+            const comments = await github.paginate(github.rest.issues.listComments, issue);
+            const previous = comments.find(c => c.user?.login === 'github-actions[bot]' && c.body?.startsWith(marker));
+            const demos = process.env.RECORDINGS.trim().split(/\s+/).filter(Boolean);
+            const failures = [];
+            const files = [];
+            if (!passed) {
+              for (const name of demos) {
+                const path = `${process.env.RUNNER_TEMP}/recordings/${name}`;
+                const failed = fs.lstatSync(path + '.failed', { throwIfNoEntry: false });
+                if (!failed?.isFile() || failed.size > 1024) continue;
+                const title = fs.readFileSync(path + '.failed', 'utf8').replace(/[`\r\n]/g, ' ').slice(0, 160);
+                const failure = { name, title };
+                failures.push(failure);
+                const gif = fs.lstatSync(path + '.gif', { throwIfNoEntry: false });
+                if (!gif?.isFile() || gif.size > 1024 * 1024) continue;
+                const bytes = fs.readFileSync(path + '.gif');
+                if (!/^GIF8[79]a/.test(bytes.toString('ascii', 0, 6))) continue;
+                const { data: blob } = await github.rest.git.createBlob({ ...repo, content: bytes.toString('base64'), encoding: 'base64' });
+                failure.file = name + '.gif';
+                files.push({ path: failure.file, mode: '100644', type: 'blob', sha: blob.sha });
+              }
+            }
+            if (!previous && !failures.length) return;
+
+            // Keep GIFs outside the default fetch refspec. Link each replay by commit SHA.
+            const ref = 'ghostwright/recordings';
+            const git = github.rest.git;
+            const parent = await git.getRef({ ...repo, ref }).catch(error => {
+              if (error.status !== 404) throw error;
+            });
+            const prefix = `Ghostwright failure on #${number} at `;
+            let sha;
+            if (files.length) {
+              const { data: tree } = await git.createTree({ ...repo, tree: files });
+              const { data: commit } = await git.createCommit({
+                ...repo, tree: tree.sha, parents: parent ? [parent.data.object.sha] : [],
+                message: prefix + head.sha.slice(0, 7),
+              });
+              sha = commit.sha;
+              if (parent) await git.updateRef({ ...repo, ref, sha });
+              else await git.createRef({ ...repo, ref: 'refs/' + ref, sha });
+            }
+
+            const lines = [marker, `### Ghostwright ${passed ? 'passed' : 'failed'} on \`${head.sha.slice(0, 7)}\``];
+            for (const { name, title, file } of failures) {
+              lines.push(`**${name}** · \`${title}\``, file
+                ? `![${name} at failure](https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${sha}/${file})`
+                : 'No GIF was captured for this failure.');
+            }
+            if (!passed && !failures.length) lines.push('No recorded demo failure was available for this run.');
+            const links = [`[View test run](${run})`];
+            if (/^[0-9]+$/.test(process.env.ARTIFACT)) links.push(`[Download recordings](${run}/artifacts/${process.env.ARTIFACT})`);
+            lines.push(links.join(' · '));
+
+            // The ref is shared across PRs. Show only this PR's last failure after a fix.
+            if (passed && parent) {
+              const pages = github.paginate.iterator(github.rest.repos.listCommits, {
+                ...repo, sha: parent.data.object.sha, per_page: 100,
+              });
+              for await (const { data } of pages) {
+                const last = data.find(c => c.commit.message.startsWith(prefix));
+                if (!last) continue;
+                const revision = last.commit.message.slice(prefix.length);
+                if (!/^[0-9a-f]{7}$/.test(revision)) break;
+                const { data: tree } = await git.getTree({ ...repo, tree_sha: last.commit.tree.sha, recursive: '1' });
+                lines.push(`#### Last recorded failure on \`${revision}\``);
+                for (const name of demos) {
+                  const file = name + '.gif';
+                  if (tree.tree.some(entry => entry.type === 'blob' && entry.path === file)) {
+                    lines.push(`![${name} at failure](https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${last.sha}/${file})`);
+                  }
+                }
+                break;
+              }
+            }
+            const body = lines.join('\n\n');
+            if (!await currentHead()) return;
+            if (previous) await github.rest.issues.updateComment({ ...repo, comment_id: previous.id, body });
+            else await github.rest.issues.createComment({ ...issue, body });

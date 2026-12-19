@@ -1,9 +1,9 @@
-# Ghostwright v1 performance report
+# Historical Ghostwright performance report
 
 Measured 2026-07-14 on macOS arm64, Bun 1.3.9, Node 22.21.1, with the bundled Darwin arm64 host and pinned `libghostty-vt` WASM. Run with:
 
 ```sh
-bun packages/ghostwright/scripts/benchmark.ts
+bun experiments/ghostwright/scripts/benchmark.ts
 ```
 
 | Scenario                                         | Iterations |  Median |        Range |

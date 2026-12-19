@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { join } from 'node:path';
 import { run } from 'effection';
-import { expectTerminal, withTerminal } from '../../src/index.ts';
+import { withTerminal } from 'ghostwright/effection';
 
 test('a coding agent can successfully close vi with Effection', async () => {
 	const directory = await mkdtemp(join(tmpdir(), 'ghostwright-vi-')),
@@ -22,7 +22,7 @@ test('a coding agent can successfully close vi with Effection', async () => {
 					trace: 'off',
 				},
 				function* (terminal) {
-					yield* expectTerminal(terminal.getByText('GHOSTWRIGHT_VI_MARKER')).toBePresent({
+					yield* terminal.screen.findByText('GHOSTWRIGHT_VI_MARKER', {
 						timeoutMs: 5_000,
 					});
 

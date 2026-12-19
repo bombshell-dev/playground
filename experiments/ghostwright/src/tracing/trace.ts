@@ -1,12 +1,17 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { PROTOCOL_VERSION } from '../pty/protocol.ts';
+import type { BackendIdentity } from '../backend.ts';
+import { PACKAGE_VERSION, readManifest } from '../assets.ts';
+import { mkdir, writeFile } from 'node:fs/promises';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { ProcessStatus, ScreenSnapshot, TerminalLaunchOptions } from '../types.ts';
 import { TraceWriteError } from '../errors.ts';
+import { currentRuntime, normalizeViewport } from '../profile.ts';
 
+export const TRACE_SCHEMA_VERSION = 2;
 export interface TraceEvent {
-	schemaVersion: 1;
+	schemaVersion: typeof TRACE_SCHEMA_VERSION;
 	sequence: number;
 	timestamp: number;
 	type: string;
@@ -14,18 +19,21 @@ export interface TraceEvent {
 }
 /** Records terminal events and optionally persists trace artifacts on failure. */
 export class SessionTrace {
+	readonly backend: BackendIdentity;
 	#events: TraceEvent[] = [];
 	#seq = 0;
 	readonly started = performance.now();
 	readonly raw: Uint8Array[] = [];
-	readonly options: TerminalLaunchOptions;
+	readonly options: Partial<TerminalLaunchOptions>;
 	readonly policy: 'off' | 'retain-on-failure' | 'on';
 	readonly directory: string;
 	constructor(params: {
-		options: TerminalLaunchOptions;
+		backend: BackendIdentity;
+		options: Partial<TerminalLaunchOptions>;
 		policy: 'off' | 'retain-on-failure' | 'on';
 		directory: string;
 	}) {
+		this.backend = params.backend;
 		this.options = params.options;
 		this.policy = params.policy;
 		this.directory = params.directory;
@@ -40,7 +48,7 @@ export class SessionTrace {
 	add(type: string, data: Record<string, unknown> = {}): void {
 		if (this.policy === 'off') return;
 		this.#events.push({
-			schemaVersion: 1,
+			schemaVersion: TRACE_SCHEMA_VERSION,
 			sequence: ++this.#seq,
 			timestamp: this.now(),
 			type,
@@ -85,42 +93,36 @@ export class SessionTrace {
 					`${name}-${Date.now()}-${process.pid}-${randomBytes(3).toString('hex')}`,
 				);
 			await mkdir(dir, { recursive: true, mode: 0o700 });
-			const lockUrl = new URL(
-					import.meta.url.includes('/dist/') ? '../ghostty.lock.json' : '../../ghostty.lock.json',
-					import.meta.url,
-				),
-				lock = JSON.parse(await readFile(lockUrl, 'utf8')),
+			const lock = await readManifest(),
 				target = `${process.platform}-${process.arch}`,
 				hostArtifact = lock.artifacts[`artifacts/pty-host-${target}`],
-				wasmArtifact = lock.artifacts['artifacts/ghostty-vt.wasm'],
 				redactedIndexes =
 					typeof this.options.trace === 'object'
 						? new Set(this.options.trace.redactArgumentIndexes ?? [])
 						: new Set<number>(),
-				deno = (globalThis as unknown as { Deno?: { version: { deno: string } } }).Deno,
-				bun = (globalThis as unknown as { Bun?: { version: string } }).Bun,
 				metadata = {
-					schemaVersion: 1,
+					schemaVersion: TRACE_SCHEMA_VERSION,
 					sessionName: name,
 					startedAt: new Date().toISOString(),
-					runtime: {
-						name: deno ? 'deno' : bun ? 'bun' : 'node',
-						version: deno ? deno.version.deno : bun ? bun.version : process.version,
-					},
+					runtime: currentRuntime(),
 					platform: { os: process.platform, arch: process.arch },
-					ghostwrightVersion: '0.1.0',
-					ghostty: {
-						repository: 'https://github.com/ghostty-org/ghostty',
-						commit: 'f8041e849b36efbbb9736b6ecf0ccfcb01d94e69',
-						wasmSha256: wasmArtifact.sha256,
-					},
-					ptyHost: { protocolVersion: 1, target, sha256: hostArtifact.sha256 },
+					ghostwrightVersion: PACKAGE_VERSION,
+					backend: this.backend,
+					ptyHost:
+						hostArtifact && this.options.command
+							? { protocolVersion: PROTOCOL_VERSION, target, sha256: hostArtifact.sha256 }
+							: undefined,
 					profile: {
 						term: 'xterm-ghostty',
 						cellWidth: 10,
 						cellHeight: 20,
-						viewport: snapshot.viewport,
+						viewport: normalizeViewport(this.options.viewport),
 					},
+					extensions:
+						this.options.extensions
+							?.filter((extension) => extension.osc)
+							.map((extension) => extension.id) ?? [],
+					graphics: this.options.graphics,
 					command: this.options.command,
 					args: (this.options.args ?? []).map((argument, index) =>
 						redactedIndexes.has(index) ? '<redacted>' : argument,
