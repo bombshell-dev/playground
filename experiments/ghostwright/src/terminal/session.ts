@@ -29,6 +29,7 @@ import { InProcessConnection } from './in-process.ts';
 import { SidecarClient } from '../pty/client.ts';
 import { InputStream } from '../tracing/io.ts';
 import { DisplayHistory } from '../tracing/display-history.ts';
+import { ArtifactStore } from '../tracing/artifacts.ts';
 import { SessionTrace } from '../tracing/trace.ts';
 import { isPointerInteraction } from './pointer.ts';
 import { parseKey } from '../keys.ts';
@@ -91,6 +92,7 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 
 /** Own the emulator, transport, observations and cleanup for one terminal. */
 export class TerminalSession {
+	readonly artifacts?: ArtifactStore;
 	#host!: SidecarClient | InProcessConnection;
 	observations!: Observations;
 	#engine!: TerminalBackend;
@@ -125,6 +127,7 @@ export class TerminalSession {
 	#exitResolve!: (s: ProcessStatus) => void;
 	#exitPromise: Promise<ProcessStatus>;
 	private constructor(readonly options: Partial<TerminalLaunchOptions>) {
+		if (options.artifacts) this.artifacts = new ArtifactStore(options.artifacts, options.name);
 		for (const [label, value] of [
 			['commandTimeoutMs', options.commandTimeoutMs],
 			['assertionTimeoutMs', options.assertionTimeoutMs],
@@ -167,7 +170,11 @@ export class TerminalSession {
 		this.#trace = new SessionTrace({
 			options,
 			backend: this.#engine.identity,
-			policy: typeof trace === 'string' ? trace : (trace?.policy ?? 'retain-on-failure'),
+			// Opting into display artifacts alone must not also save raw PTY input.
+			policy:
+				typeof trace === 'string'
+					? trace
+					: (trace?.policy ?? (options.artifacts && !trace ? 'off' : 'retain-on-failure')),
 			directory:
 				typeof trace === 'object' && trace.directory !== undefined
 					? trace.directory

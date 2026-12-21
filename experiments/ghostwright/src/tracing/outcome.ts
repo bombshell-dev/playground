@@ -25,5 +25,7 @@ export async function recordSuccess(session: TerminalSession): Promise<void> {
 			'Terminal scope completed',
 			session.screen.current(),
 			session.process.status(),
+			false,
 		);
+	else if (session.trace.policy === 'retain-on-failure') await session.trace.artifacts?.clear();
 }

@@ -31,9 +31,12 @@ checks that the failed capture still shows the selected theme.
 | [Redact a paste with Effection](capture/paste.test.ts) | The shell receives the token. The capture keeps the Enter bytes and omits the token. |
 | [Drop a PNG over a PTY](capture/kitty/drop.test.ts) | Compare the receiver's digest and the image reconstructed from the captured writes with the original PNG. |
 
-The tests write three files under `.ghostwright/examples/`. Open `volume.html`
-to scrub through 33 draws or `missing-enter.html` to inspect the failed query.
-The expected failure is handled inside the test. Inspect `drop.io.json` for the
+Open `.ghostwright/volume-slider/latest/replay.html` to scrub through 33
+draws. Run the test again and refresh the same file. The slider uses
+[automatic artifact rotation](../docs/scoped-execution.md#keep-a-replay-open-while-iterating).
+The other two exports are explicit. Under `.ghostwright/examples/`, open
+`missing-enter.html` to inspect the failed query handled inside the test
+or `drop.io.json` for the
 bidirectional protocol exchange. The log contains the full image because the test
 opts into `input: 'bytes'`. Use synthetic data when saving input. Application
 output and separate PTY traces can also contain secrets.

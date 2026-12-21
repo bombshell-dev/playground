@@ -55,7 +55,8 @@ bun test examples/in-process/theme.test.ts examples/async/simple-cli.test.ts
 
 Run `bun test examples/capture` to try the [capture examples](examples/README.md#capture-an-interaction).
 They include a frame-by-frame animation replay, a failed interaction and a
-Kitty image drop over a PTY.
+Kitty image drop over a PTY. For a stable replay path across reruns,
+see [artifact retention and history](docs/scoped-execution.md#keep-a-replay-open-while-iterating).
 
 [Using an earlier version of this experiment?](docs/migration.md)
 

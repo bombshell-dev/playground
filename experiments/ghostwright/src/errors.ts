@@ -3,6 +3,7 @@ export class GhostwrightError extends Error {
 	readonly code: string;
 	sessionName?: string;
 	tracePath?: string;
+	artifactPath?: string;
 	suppressed?: unknown[];
 	constructor(params: { code: string; message: string } & ErrorOptions & { sessionName?: string }) {
 		super(params.message, params);

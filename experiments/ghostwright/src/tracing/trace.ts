@@ -1,3 +1,4 @@
+import { ArtifactStore } from './artifacts.ts';
 import type { Recording } from './recording.ts';
 import { PROTOCOL_VERSION } from '../pty/protocol.ts';
 import type { BackendIdentity } from '../backend.ts';
@@ -29,6 +30,7 @@ export class SessionTrace {
 	readonly options: Partial<TerminalLaunchOptions>;
 	readonly policy: 'off' | 'retain-on-failure' | 'on';
 	readonly directory: string;
+	readonly artifacts?: ArtifactStore;
 	constructor(params: {
 		backend: BackendIdentity;
 		options: Partial<TerminalLaunchOptions>;
@@ -39,6 +41,19 @@ export class SessionTrace {
 		this.options = params.options;
 		this.policy = params.policy;
 		this.directory = params.directory;
+		const { artifacts, trace, name } = params.options;
+		if (artifacts) {
+			const root =
+				typeof trace === 'object' && trace.directory ? trace.directory : artifacts.directory;
+			this.artifacts = new ArtifactStore(
+				{
+					...artifacts,
+					directory: resolve(root ?? '.ghostwright', name ?? 'session'),
+					retention: this.policy,
+				},
+				'traces',
+			);
+		}
 		this.add('session-start');
 	}
 	now(): number {
@@ -86,15 +101,18 @@ export class SessionTrace {
 		error: unknown,
 		snapshot: ScreenSnapshot,
 		status: ProcessStatus,
+		failed = true,
 	): Promise<string | undefined> {
 		if (this.policy === 'off') return undefined;
 		try {
 			const name = (this.options.name ?? 'session').replace(/[^a-zA-Z0-9_.-]/g, '-').slice(0, 60),
-				dir = resolve(
-					this.directory,
-					`${name}-${Date.now()}-${process.pid}-${randomBytes(3).toString('hex')}`,
-				);
-			await mkdir(dir, { recursive: true, mode: 0o700 });
+				dir = this.artifacts
+					? resolve(this.artifacts.root, failed ? 'last-failure' : 'latest')
+					: resolve(
+							this.directory,
+							`${name}-${Date.now()}-${process.pid}-${randomBytes(3).toString('hex')}`,
+						);
+			if (!this.artifacts) await mkdir(dir, { recursive: true, mode: 0o700 });
 			const lock = await readManifest(),
 				target = `${process.platform}-${process.arch}`,
 				hostArtifact = lock.artifacts[`artifacts/pty-host-${target}`],
@@ -147,22 +165,20 @@ export class SessionTrace {
 					.join('\n')}\n`;
 			const failure = `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n\nviewport: ${snapshot.viewport.columns}x${snapshot.viewport.rows}\ncursor: (${snapshot.cursor.column},${snapshot.cursor.row}) visible=${snapshot.cursor.visible}\nbuffer: ${snapshot.activeBuffer}\nprocess: ${JSON.stringify(status)}\nartifact path: ${dir}\n\n${screen}\n`;
 			const clip = error instanceof Object ? this.failedClips.get(error) : undefined;
-			await Promise.all([
-				...(clip
-					? [writeFile(`${dir}/recording.json`, JSON.stringify(clip), { mode: 0o600 })]
-					: []),
-				writeFile(`${dir}/metadata.json`, JSON.stringify(metadata, null, 2), { mode: 0o600 }),
-				writeFile(
-					`${dir}/trace.jsonl`,
-					this.#events.map((e) => JSON.stringify(e)).join('\n') + '\n',
-					{ mode: 0o600 },
+			const files = {
+				...(clip && { 'recording.json': JSON.stringify(clip) }),
+				'metadata.json': JSON.stringify(metadata, null, 2),
+				'trace.jsonl': this.#events.map((e) => JSON.stringify(e)).join('\n') + '\n',
+				'output.bin': Buffer.concat(this.raw.map((b) => Buffer.from(b))),
+				'final-screen.txt': finalScreen,
+				'failure.txt': failure,
+			};
+			if (this.artifacts) return await this.artifacts.save(files, failed);
+			await Promise.all(
+				Object.entries(files).map(([filename, content]) =>
+					writeFile(resolve(dir, filename), content, { mode: 0o600 }),
 				),
-				writeFile(`${dir}/output.bin`, Buffer.concat(this.raw.map((b) => Buffer.from(b))), {
-					mode: 0o600,
-				}),
-				writeFile(`${dir}/final-screen.txt`, finalScreen, { mode: 0o600 }),
-				writeFile(`${dir}/failure.txt`, failure, { mode: 0o600 }),
-			]);
+			);
 			return dir;
 		} catch (cause) {
 			throw new TraceWriteError(`Unable to write Ghostwright trace artifacts`, { cause });

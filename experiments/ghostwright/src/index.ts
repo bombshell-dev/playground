@@ -76,6 +76,7 @@ export type {
 } from './backend.ts';
 export type {
 	ActionReceipt,
+	ArtifactOptions,
 	AsyncGraphicsReader,
 	AsyncHistoryReader,
 	AsyncKeyboard,

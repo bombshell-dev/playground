@@ -281,6 +281,64 @@ keeps its renderer through `failedCapture(error)`. Saved recording JSON
 is portable. Use `render(recording, { renderer })` to select a renderer
 when loading it again.
 
+### Keep a replay open while iterating
+
+Choose a stable `name` for each test and enable automatic exports. This
+works with both `createTerminal` and `launchTerminal`, with or without a
+native renderer.
+
+```ts
+await using terminal = await createTerminal({
+	name: 'volume-slider',
+	artifacts: { retention: 'on', history: 'latest' },
+});
+
+const clip = await terminal.capture(slide);
+```
+
+Open `.ghostwright/volume-slider/latest/replay.html` and refresh it after
+each run. If a capture fails, open `last-failure/replay.html` alongside
+it. That copy survives passing retries until another failure replaces it.
+Each folder contains a portable `recording.json` and a `manifest.json`.
+Treat generated files as read-only. Where possible, the folders share
+the same bytes through hard links.
+
+Omit `artifacts` to keep display captures in memory. With `artifacts`
+enabled, `retention` decides which captures to export.
+
+| Retention | On success | On failure |
+| --- | --- | --- |
+| `'on'` | Replace `latest` | Replace `latest` and `last-failure` |
+| `'retain-on-failure'` (default) | Clear `latest` and preserve `last-failure` | Replace both |
+| `'off'` | Leave files alone | Leave files alone |
+
+`artifacts.history` controls how many exported runs to retain per name.
+
+- `'latest'` (default) or `1` keeps the two stable paths above.
+- A positive integer such as `5` keeps the five most recent exports under
+  `history/`, including the current export. The last failure stays pinned
+  even when it falls outside this window.
+- `'all'` keeps every export. Storage can grow without limit.
+
+Set `artifacts.directory` to change the root from `.ghostwright`. The
+name defaults to `session`. Use distinct names for independent tests.
+Concurrent writers to the same name share history in publication order.
+
+Each outermost capture is one iteration. Export runs after the action
+deadline stops, before `capture` returns. Saved successes include
+`clip.artifactPath`. A failed capture attaches `artifactPath` to the
+original error when possible. Put assertions inside the callback to
+capture their failure. Assertions made after it returns cannot change
+the saved result. If rendering a failure fails, the original recording
+and a text diagnostic are still saved when possible.
+
+Automatic exports omit `clip.io` and the callback result. Application
+output, earlier display history and error messages can still contain
+secrets. With `artifacts` configured, PTY tracing requires an explicit
+`trace` option. Traces may contain raw input. They rotate independently
+under `<name>/traces/` using the same history limit and their own trace
+policy. Existing trace-only sessions retain their original layout.
+
 ### What gets saved
 
 - **Session.** The terminal indexes its existing output buffers with timing,

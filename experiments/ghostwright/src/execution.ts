@@ -30,7 +30,7 @@ import { DEFAULT_ASSERTION_TIMEOUT_MS } from './types.ts';
 import type { RegionLocator } from './locators.ts';
 import type { RegionInspection } from './inspection.ts';
 import type { Condition } from './conditions.ts';
-import { beginClip, type CaptureEvidence } from './tracing/recording.ts';
+import { beginClip, failedCapture, type CaptureEvidence } from './tracing/recording.ts';
 import type { Observation } from './observations.ts';
 import { TerminalSession } from './terminal/session.ts';
 import type {
@@ -61,6 +61,8 @@ export interface CaptureOptions {
 	readonly signal?: AbortSignal;
 }
 export interface Capture<Result = unknown> extends CaptureEvidence {
+	/** Stable directory of the exported replay when artifacts are enabled. */
+	readonly artifactPath?: string;
 	readonly baseline: Observation;
 	readonly startedAt: number;
 	readonly completedAt: number;
@@ -412,6 +414,9 @@ export function* execution(
 	});
 }
 
+// A child capture contributes to the outer recording. Export only at the root.
+const captureChildren = new WeakSet<AsyncExecution>();
+
 type CaptureBody<T> = (
 	execution: AsyncExecution,
 	clip: ReturnType<typeof beginClip>,
@@ -422,6 +427,7 @@ export function* captureOperation<T>(
 	{ options, body }: { options: CaptureOptions; body: CaptureBody<T> },
 ): Operation<Capture<T>> {
 	const { session, keyboardMiddleware } = owner;
+	const artifacts = captureChildren.has(owner) ? undefined : session.artifacts;
 	const max = options.maxObservations ?? 1000,
 		maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
 	if (!Number.isSafeInteger(max) || max <= 0 || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)
@@ -433,6 +439,7 @@ export function* captureOperation<T>(
 				...keyboardMiddleware,
 				...(options.keyboardMiddleware ?? []),
 			]);
+			captureChildren.add(child);
 			const startedAt = performance.now(),
 				baseline = session.observations.current();
 			const clip = beginClip(session, { signal: child.signal, input: options.input });
@@ -533,12 +540,19 @@ export function* captureOperation<T>(
 			),
 		options.signal,
 	);
+	let result: Capture<T>;
 	try {
-		return yield* operation;
+		result = yield* operation;
 	} catch (cause) {
 		active?.fail(cause);
+		const evidence = active && failedCapture(cause);
+		if (artifacts && evidence && cause instanceof Object)
+			yield* call(() => artifacts.failure(evidence, cause));
 		throw cause;
 	}
+	// Export is outside the action timeout and does not advance its timeline.
+	const artifactPath = artifacts && (yield* call(() => artifacts.capture(result)));
+	return artifactPath ? Object.freeze({ ...result, artifactPath }) : result;
 }
 
 /** Cancellation waits for bounded acquisition and closes even a late launch. */
