@@ -3,8 +3,8 @@ import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { parseRecording } from 'ghostwright';
-import { renderRecordingHtml } from 'ghostwright/viewer';
-import { renderFrames, screenshot } from './index.ts';
+import { render } from 'ghostwright/viewer';
+import { ghostty, renderFrames, screenshot } from './index.ts';
 
 const [input, output, flag, ...extra] = process.argv.slice(2);
 assert(
@@ -20,8 +20,7 @@ const recording = parseRecording(await readFile(input, 'utf8'));
 if (output.endsWith('.png')) {
 	await writeFile(output, await screenshot(recording, { pointer }), { mode: 0o600 });
 } else if (output.endsWith('.html')) {
-	const frames = await renderFrames(recording, { pointer });
-	const html = await renderRecordingHtml(recording, { images: frames.map(({ png }) => png) });
+	const html = await render(recording, { renderer: ghostty({ pointer }) });
 	await writeFile(output, html, { mode: 0o600 });
 } else {
 	const frames = await renderFrames(recording, { pointer });

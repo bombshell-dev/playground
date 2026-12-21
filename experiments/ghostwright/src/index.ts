@@ -22,6 +22,7 @@ export {
 	type Recording,
 	type Recorder,
 	type RecordingEvent,
+	type RecordingRenderer,
 	type FrameMark,
 	type RecordingFrame,
 } from './tracing/recording.ts';

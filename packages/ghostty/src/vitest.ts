@@ -54,7 +54,7 @@ expect.extend({
 			pointer: options?.pointer
 				? {
 						frame: frame ?? (() => finalScreen(recording)),
-						withoutPointer: () => screenshot(recording),
+						withoutPointer: () => screenshot(recording, { pixelRatio: options.pixelRatio }),
 					}
 				: undefined,
 		});

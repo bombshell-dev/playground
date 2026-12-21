@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { animate, createTerminal } from 'ghostwright';
-import { renderRecordingHtml } from 'ghostwright/viewer';
+import { render } from 'ghostwright/viewer';
 
 test('the volume knob reaches the midpoint halfway through the slide', async () => {
 	await using terminal = await createTerminal({ viewport: { columns: 40, rows: 5 } });
@@ -15,7 +15,7 @@ test('the volume knob reaches the midpoint halfway through the slide', async () 
 	expect(clip.value[16]).toBe(19);
 	expect(clip.value[32]).toBe(35);
 
-	const html = await renderRecordingHtml(clip.recording, { title: 'Volume · 64 Hz' });
+	const html = await render(clip, { title: 'Volume · 64 Hz' });
 	await Bun.write('.ghostwright/examples/volume.html', html);
 });
 

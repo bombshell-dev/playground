@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test';
-import { createRecorder, createTerminal } from '../src/index.ts';
-import { presentationFrames, renderRecordingHtml } from '../src/viewer.ts';
+import {
+	createRecorder,
+	createTerminal,
+	failedCapture,
+	type Recording,
+	type RecordingRenderer,
+} from '../src/index.ts';
+import { presentationFrames, render, renderRecordingHtml } from '../src/viewer.ts';
 
 test('viewer keeps duplicate draws, conceals hidden cells and embeds only inert data', async () => {
 	const recorder = createRecorder();
@@ -36,4 +42,49 @@ test('a recording without marks uses the capture timestamps', async () => {
 	);
 	expect(await renderRecordingHtml(recording)).toContain('Capture');
 	await expect(renderRecordingHtml(recording, { images: [] })).rejects.toThrow('one PNG');
+});
+
+test('render uses the terminal default only at export and passes it display data alone', async () => {
+	const calls: Recording[] = [];
+	await using terminal = await createTerminal({
+		viewport: { columns: 8, rows: 2 },
+		renderer: async (recording) => {
+			calls.push(recording);
+			return { images: [Buffer.from('default')], pixelRatio: 2 };
+		},
+	});
+	const clip = await terminal.capture({ input: 'bytes' }, async ({ keyboard }) => {
+		await keyboard.type('hidden');
+		terminal.appIO.output.write('Ready');
+	});
+	await terminal.close();
+	expect(calls).toHaveLength(0);
+
+	const html = await render(clip);
+	expect(calls).toEqual([clip.recording]);
+	expect(html).not.toContain(Buffer.from('hidden').toString('base64'));
+	expect(html).toContain('"pixelRatio":2');
+	expect(html).toContain(Buffer.from('default').toString('base64'));
+
+	const renderer: RecordingRenderer = async () => ({ images: [Buffer.from('override')] });
+	expect(await render(clip, { renderer })).toEqual(await render(clip.recording, { renderer }));
+	expect(await render(clip, { renderer: null })).toEqual(await render(clip.recording));
+	expect(calls).toHaveLength(1);
+});
+
+test('a failed capture retains the renderer without running it during failure handling', async () => {
+	const error = new TypeError('Missing confirmation');
+	const renderer: RecordingRenderer = async () => ({ images: [] });
+	await using terminal = await createTerminal({ renderer });
+	await expect(
+		terminal.capture(() => {
+			throw error;
+		}),
+	).rejects.toBe(error);
+	const evidence = failedCapture(error)!;
+	expect(evidence.renderer).toBe(renderer);
+	await expect(render(evidence)).rejects.toThrow('one PNG');
+	await expect(
+		render(evidence, { renderer: async () => ({ images: [Buffer.alloc(1)], pixelRatio: 0 }) }),
+	).rejects.toThrow('pixel ratio');
 });

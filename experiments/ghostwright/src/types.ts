@@ -1,3 +1,4 @@
+import type { RecordingRenderer } from './tracing/recording.ts';
 import type { KeyboardMiddleware } from './operations.ts';
 import type { pointerShapes } from './terminal/pointer.ts';
 import type { BackendIdentity, CreateBackend } from './backend.ts';
@@ -82,6 +83,8 @@ export interface TerminalExtensionDefinition<T = unknown> {
 }
 
 export interface TerminalLaunchOptions {
+	/** Optional default for rendering captured clips. Queries always use the terminal backend. */
+	renderer?: RecordingRenderer;
 	/** Keyboard operation middleware, outermost first. */
 	readonly keyboardMiddleware?: readonly KeyboardMiddleware[];
 	/** Fresh scoped emulator; defaults to createGhosttyBackend. */
@@ -108,6 +111,7 @@ export type TerminalOptions = Pick<
 	TerminalLaunchOptions,
 	| 'viewport'
 	| 'backend'
+	| 'renderer'
 	| 'assertionTimeoutMs'
 	| 'history'
 	| 'graphics'

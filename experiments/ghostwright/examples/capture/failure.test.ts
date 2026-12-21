@@ -1,7 +1,7 @@
 import { fail } from 'node:assert/strict';
 import { expect, test } from 'bun:test';
 import { createTerminal, failedCapture, GhostwrightError } from 'ghostwright';
-import { renderRecordingHtml } from 'ghostwright/viewer';
+import { render } from 'ghostwright/viewer';
 import { chooseTheme } from '../in-process/theme.ts';
 
 test('a missing Enter key leaves a replay of the unconfirmed selection', async () => {
@@ -22,7 +22,7 @@ test('a missing Enter key leaves a replay of the unconfirmed selection', async (
 		if (!clip) throw error;
 
 		expect(clip.io[0]).toMatchObject({ kind: 'press', key: 'ArrowDown' });
-		const html = await renderRecordingHtml(clip.recording, { failure: error.message });
+		const html = await render(clip, { failure: error.message });
 		await Bun.write('.ghostwright/examples/missing-enter.html', html);
 		return;
 	}

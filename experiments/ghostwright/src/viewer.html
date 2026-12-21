@@ -67,9 +67,6 @@
 				max-height: 65vh;
 				padding: 22px;
 			}
-			img {
-				image-rendering: pixelated;
-			}
 			#grid {
 				font: 32px/40px var(--mono);
 				white-space: pre;
@@ -155,7 +152,7 @@
 			<h1></h1>
 			<section>
 				<div id="stage">
-					<img alt="Native Ghostty frame" hidden />
+					<img alt="Rendered terminal frame" hidden />
 					<div id="grid"></div>
 				</div>
 				<nav>
@@ -181,7 +178,9 @@
 		</script>
 		<script>
 			const $ = (selector) => document.querySelector(selector);
-			const { title, failure, frames, states, clock } = JSON.parse($('#data').textContent);
+			const { title, failure, frames, states, clock, pixelRatio } = JSON.parse(
+				$('#data').textContent,
+			);
 			const last = frames.length - 1;
 			const grid = $('#grid'),
 				image = $('img'),
@@ -303,16 +302,18 @@
 				const { cells, image: png } = state();
 				image.hidden = !native;
 				grid.hidden = native;
-				if (native) image.src = 'data:image/png;base64,' + png;
+				if (native) image.srcset = 'data:image/png;base64,' + png + ' ' + pixelRatio + 'x';
 				else drawCells(cells);
 				$('#mode').textContent = native ? 'Inspect cells' : 'Native pixels';
 				$('#source').textContent =
-					(native ? 'Native Ghostty' : 'Cell preview · browser font') +
+					(native ? 'Rendered pixels' : 'Cell preview · browser font') +
 					'   /   ' +
 					cells[0].length +
 					' × ' +
 					cells.length;
-				$('#inspect').textContent = native ? 'Original PNG' : 'Hover a cell to inspect its colors';
+				$('#inspect').textContent = native
+					? pixelRatio + '× PNG'
+					: 'Hover a cell to inspect its colors';
 				seek.value = index;
 				$('#back').disabled = !index;
 				$('#next').disabled = index === last;

@@ -155,7 +155,16 @@ function liveLog(screen: ScreenReader): RecordingLog {
 	return log;
 }
 
+/** Produce one PNG per presentation frame, using only portable display data. */
+export type RecordingRenderer = (recording: Recording) => Promise<{
+	readonly images: readonly Uint8Array[];
+	/** Source pixels per CSS pixel. Defaults to 1. */
+	readonly pixelRatio?: number;
+}>;
+
 export interface CaptureEvidence {
+	/** Used only when exporting a viewer. Never serialized into the recording. */
+	readonly renderer?: RecordingRenderer;
 	readonly recording: Recording;
 	readonly io: readonly IOEvent[];
 }
@@ -269,7 +278,12 @@ export function beginClip(
 					'Output after the last frame. Include it in a frame before leaving capture',
 				);
 			const recording = Object.freeze({ ...snapshot, frames: Object.freeze(frames) });
-			completed = Object.freeze({ recording, io: finishIO(recording) });
+			const { renderer } = session.options;
+			completed = Object.freeze({
+				recording,
+				io: finishIO(recording),
+				...(renderer && { renderer }),
+			});
 			return completed;
 		},
 	};

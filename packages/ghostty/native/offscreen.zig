@@ -17,6 +17,7 @@ const Recording = struct {
     version: u8,
     viewport: Viewport,
     events: []const Event,
+    frames: []const struct { eventCount: usize } = &.{},
 };
 const Event = struct {
     kind: enum { output, resize, move, down, up, wheel },
@@ -34,8 +35,8 @@ const Event = struct {
 
 extern fn write_frame(data: [*]const u8, len: usize) bool;
 
-export fn render(argv: [*][*:0]u8, all_frames: bool, pointer: bool, input_bytes: [*]const u8, len: usize) c_int {
-    run(argv, all_frames, pointer, input_bytes[0..len]) catch |err| {
+export fn render(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, input_bytes: [*]const u8, len: usize) c_int {
+    run(argv, all_frames, pointer, scale, input_bytes[0..len]) catch |err| {
         std.debug.print("Ghostty replay failed: {s}\n", .{@errorName(err)});
         return 1;
     };
@@ -44,16 +45,16 @@ export fn render(argv: [*][*:0]u8, all_frames: bool, pointer: bool, input_bytes:
 
 fn wakeup(_: ?*anyopaque) callconv(.c) void {}
 
-fn dimensions(v: Viewport, cell: renderer.CellSize) !renderer.Size {
+fn dimensions(v: Viewport, cell: renderer.CellSize, scale: u32) !renderer.Size {
     if (v.columns == 0 or v.rows == 0 or v.columns > 512 or v.rows > 256)
         return error.InvalidViewport;
-    const w = cell.width * v.columns + 40;
-    const h = cell.height * v.rows + 24;
+    const w = cell.width * v.columns + 40 * scale;
+    const h = cell.height * v.rows + 24 * scale;
     if (w > 8192 or h > 8192 or w * h > 16 * 1024 * 1024) return error.FrameTooLarge;
-    return .{ .cell = cell, .screen = .{ .width = w, .height = h }, .padding = .{ .left = 20, .right = 20, .top = 12, .bottom = 12 } };
+    return .{ .cell = cell, .screen = .{ .width = w, .height = h }, .padding = .{ .left = 20 * scale, .right = 20 * scale, .top = 12 * scale, .bottom = 12 * scale } };
 }
 
-fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, bytes: []const u8) !void {
+fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, bytes: []const u8) !void {
     var n: usize = 0;
     while (std.c.environ[n] != null) : (n += 1) {}
     try global.init(.{ .c = .{
@@ -74,10 +75,10 @@ fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, bytes: []const u8) !vo
     defer grids.deinit();
     var fc = try font.SharedGridSet.DerivedConfig.init(alloc, &cfg);
     defer fc.deinit();
-    const key, const grid = try grids.ref(&fc, .{ .points = 24 });
+    const key, const grid = try grids.ref(&fc, .{ .points = 24 * @as(f32, @floatFromInt(scale)) });
     defer grids.deref(key);
     const cell = grid.cellSize();
-    var size = try dimensions(recording.viewport, cell);
+    var size = try dimensions(recording.viewport, cell, scale);
     // The embedded runtime uses a view only on macOS. No PTY, application
     // event loop or background renderer thread is started by this process.
     var surface: apprt.Surface = undefined;
@@ -126,8 +127,20 @@ fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, bytes: []const u8) !vo
     defer stream.deinit();
     var mutex: std.Io.Mutex = .init;
     var state: renderer.State = .{ .mutex = &mutex, .terminal = &term };
-    var overlay: Pointer = .{};
-    for (recording.events) |event| {
+    var overlay: Pointer = .{ .scale = @floatFromInt(scale) };
+    // Consume every write, but read back pixels only once per requested state.
+    var marks = recording.frames;
+    for (0..recording.events.len + 1) |count| {
+        const marked = marks.len > 0 and marks[0].eventCount == count;
+        const present = if (!all_frames) count == recording.events.len else if (recording.frames.len == 0) count > 0 else marked;
+        if (present) {
+            try capture(&r, &state, &display, size, if (pointer) overlay else null);
+            // No window event loop consumes OpenGL redraw notifications here.
+            while (queue.pop(global.io()) != null) {}
+        }
+        while (marks.len > 0 and marks[0].eventCount == count) marks = marks[1..];
+        if (count == recording.events.len) break;
+        const event = recording.events[count];
         overlay.wheel_x = 0;
         overlay.wheel_y = 0;
         switch (event.kind) {
@@ -141,7 +154,7 @@ fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, bytes: []const u8) !vo
             },
             .resize => {
                 const v = event.viewport orelse return error.MissingViewport;
-                size = try dimensions(v, cell);
+                size = try dimensions(v, cell, scale);
                 try term.resize(alloc, .{ .cols = v.columns, .rows = v.rows, .cell_size_px = .{ .width = cell.width, .height = cell.height } });
                 try display.resize(&r, size.screen);
                 r.setScreenSize(size);
@@ -159,12 +172,8 @@ fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, bytes: []const u8) !vo
                 }
             },
         }
-        if (all_frames) try capture(&r, &state, &display, size, if (pointer) overlay else null);
-        // Each OpenGL frame queues a redraw notification. We consume it here
-        // because this harness has no window event loop.
-        while (queue.pop(global.io()) != null) {}
     }
-    if (!all_frames) try capture(&r, &state, &display, size, if (pointer) overlay else null);
+    if (all_frames and marks.len > 0) return error.InvalidFrame;
 }
 
 // Like Surface.modsChanged and Surface's OSC 8 hover handling. A motion

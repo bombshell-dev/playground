@@ -201,7 +201,7 @@ to group writes into draws or represent a draw with no output.
 
 ```ts
 import { createTerminal } from 'ghostwright';
-import { renderRecordingHtml } from 'ghostwright/viewer';
+import { render } from 'ghostwright/viewer';
 
 await using terminal = await createTerminal();
 const { output } = terminal.appIO;
@@ -213,7 +213,7 @@ const clip = await terminal.capture(async ({ frame }) => {
 	await frame(250, () => output.write('\b3'));
 });
 
-const html = await renderRecordingHtml(clip.recording);
+const html = await render(clip);
 ```
 
 These draws show `Total: 12`, hold that state, then show `Total: 13`.
@@ -251,6 +251,35 @@ const clip = yield* terminal.capture(function* ({ frame }) {
 	return yield* frame(125, save);
 });
 ```
+
+### Render a clip
+
+`render(clip)` from `ghostwright/viewer` returns a self-contained HTML
+viewer. By default it shows the recorded cells. To include pixels, pass a
+`RecordingRenderer` to `createTerminal` or `launchTerminal`, or choose
+one when exporting. In the Playground workspace, build the optional
+`@ghostwright/ghostty` package's native executable first.
+
+```ts
+import { createTerminal } from 'ghostwright';
+import { render } from 'ghostwright/viewer';
+import { ghostty } from '@ghostwright/ghostty';
+
+await using terminal = await createTerminal({ renderer: ghostty() });
+terminal.appIO.output.write('Ready');
+const clip = await terminal.capture(({ mouse }) => mouse.hover({ column: 2, row: 0 }));
+
+const html = await render(clip);
+const withPointer = await render(clip, { renderer: ghostty({ pointer: true }) });
+const cells = await render(clip, { renderer: null });
+```
+
+The renderer runs only at export, even after the terminal closes. It gets
+the display recording, including prior output needed to restore the screen.
+The input log and callback result stay with the clip. A failed capture
+keeps its renderer through `failedCapture(error)`. Saved recording JSON
+is portable. Use `render(recording, { renderer })` to select a renderer
+when loading it again.
 
 ### What gets saved
 

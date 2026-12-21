@@ -10,6 +10,7 @@ const accent: z2d.Pixel = .{ .rgba = .{ .r = 68, .g = 223, .b = 255, .a = 255 } 
 const ink: z2d.Pixel = .{ .rgba = .{ .r = 20, .g = 23, .b = 30, .a = 255 } };
 const white: z2d.Pixel = .{ .rgba = .{ .r = 255, .g = 255, .b = 255, .a = 255 } };
 
+scale: f64 = 1,
 pressed: bool = false,
 wheel_x: i64 = 0,
 wheel_y: i64 = 0,
@@ -29,6 +30,7 @@ pub fn draw(self: @This(), pixels: []u8, size: renderer.Size, state: *const rend
         @floatFromInt(size.padding.left + point.x * size.cell.width + size.cell.width / 2),
         @floatFromInt(size.padding.top + point.y * size.cell.height + size.cell.height / 2),
     );
+    ctx.scale(self.scale, self.scale);
     const hotspot = ctx.getTransformation();
     if (self.pressed) {
         try ctx.arc(0, 0, 18, 0, 2 * std.math.pi);
