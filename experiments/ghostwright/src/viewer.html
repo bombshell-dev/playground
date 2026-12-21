@@ -1,0 +1,383 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:"
+		/>
+		<title>Ghostwright replay</title>
+		<style>
+			* {
+				box-sizing: border-box;
+			}
+			:root {
+				color-scheme: dark;
+				--line: #33363d;
+				--mint: #8be1c7;
+				--mono: ui-monospace, 'DejaVu Sans Mono', monospace;
+			}
+			body {
+				margin: 0;
+				background: #111317;
+				color: #edf0f4;
+				font: 14px/1.5 system-ui;
+			}
+			main {
+				width: min(980px, 96%);
+				margin: 5vh auto;
+				padding: 12px;
+			}
+			header,
+			nav,
+			footer {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				flex-wrap: wrap;
+			}
+			header {
+				justify-content: space-between;
+				color: #a5adb9;
+			}
+			strong {
+				color: var(--mint);
+				letter-spacing: 0.14em;
+				font-size: 12px;
+			}
+			h1 {
+				margin: 12px 0 22px;
+				font-size: clamp(18px, 3vw, 26px);
+				line-height: 1.3;
+				overflow-wrap: anywhere;
+			}
+			section {
+				border: 1px solid var(--line);
+				border-radius: 14px;
+				overflow: hidden;
+				background: #1a1d23;
+			}
+			#stage {
+				background: #0b0c10;
+				display: grid;
+				place-items: safe center;
+				overflow: auto;
+				min-height: min(368px, 65vh);
+				max-height: 65vh;
+				padding: 22px;
+			}
+			img {
+				image-rendering: pixelated;
+			}
+			#grid {
+				font: 32px/40px var(--mono);
+				white-space: pre;
+				display: grid;
+				cursor: crosshair;
+			}
+			#grid span {
+				height: 40px;
+				overflow: hidden;
+				text-align: center;
+			}
+			#grid span:hover {
+				outline: 2px solid var(--mint);
+				z-index: 1;
+			}
+			[hidden] {
+				display: none !important;
+			}
+			button,
+			select {
+				font: inherit;
+				color: inherit;
+				background: #252930;
+				border: 1px solid #40434b;
+				border-radius: 7px;
+				padding: 6px 12px;
+				cursor: pointer;
+			}
+			button:disabled {
+				opacity: 0.4;
+				cursor: default;
+			}
+			button:enabled:hover,
+			:focus-visible {
+				outline: 1px solid var(--mint);
+			}
+			#play {
+				color: #111317;
+				font-weight: 650;
+				min-width: 82px;
+				background: var(--mint);
+			}
+			nav,
+			footer {
+				padding: 14px 18px;
+				border-top: 1px solid var(--line);
+			}
+			input {
+				flex: 1;
+				min-width: 80px;
+				accent-color: var(--mint);
+			}
+			output,
+			footer,
+			pre {
+				font: 13px/1.6 var(--mono);
+				font-variant-numeric: tabular-nums;
+			}
+			footer,
+			p {
+				color: #a5adb9;
+			}
+			footer {
+				justify-content: space-between;
+			}
+			pre {
+				white-space: pre-wrap;
+				overflow-wrap: anywhere;
+				max-height: 28vh;
+				overflow: auto;
+				padding: 14px;
+				background: #251c20;
+				border-left: 3px solid #ef927b;
+			}
+		</style>
+	</head>
+	<body>
+		<main>
+			<header>
+				<strong>GHOSTWRIGHT / REPLAY</strong><span id="source"></span
+				><button id="mode" hidden>Inspect cells</button>
+			</header>
+			<h1></h1>
+			<section>
+				<div id="stage">
+					<img alt="Native Ghostty frame" hidden />
+					<div id="grid"></div>
+				</div>
+				<nav>
+					<button id="play">Play</button>
+					<button id="back" aria-label="Previous frame">←</button>
+					<button id="next" aria-label="Next frame">→</button>
+					<input id="seek" type="range" min="0" value="0" aria-label="Frame" />
+					<select id="speed" aria-label="Playback speed">
+						<option value="0.25">¼×</option>
+						<option value="0.5">½×</option>
+						<option value="1" selected>1×</option>
+						<option value="2">2×</option>
+					</select>
+					<output id="position"></output>
+				</nav>
+				<footer><span id="clock"></span><span id="inspect"></span></footer>
+			</section>
+			<p id="hint"></p>
+			<pre hidden></pre>
+		</main>
+		<script type="application/json" id="data">
+			VIEWER_DATA
+		</script>
+		<script>
+			const $ = (selector) => document.querySelector(selector);
+			const { title, failure, frames, states, clock } = JSON.parse($('#data').textContent);
+			const last = frames.length - 1;
+			const grid = $('#grid'),
+				image = $('img'),
+				seek = $('#seek'),
+				play = $('#play');
+			const timed = frames[last].timestamp > frames[0].timestamp;
+			let index = failure ? last : 0,
+				animation,
+				native = !!state().image;
+			function state() {
+				const id = frames[index].eventCount;
+				if (typeof states[id] === 'string') states[id] = JSON.parse(states[id]);
+				return states[id];
+			}
+			document.title = $('h1').textContent = title;
+			seek.max = last;
+			$('#mode').hidden = !native;
+			$('#mode').onclick = () => {
+				native = !native;
+				draw(index);
+			};
+			if (failure) {
+				$('pre').hidden = false;
+				$('pre').textContent = failure;
+			}
+			play.disabled = $('#speed').disabled = !timed;
+			seek.disabled = !last;
+			$('#hint').textContent = timed
+				? 'Space to play or pause. Use ← and → to examine each draw.'
+				: last
+					? 'These draws share a timestamp. Step through them with ← and →.'
+					: 'Single frame';
+
+			function color(name, fallback) {
+				if (name === 'default') return fallback;
+				if (!name.startsWith('palette:')) return name;
+				const n = Number(name.slice(8));
+				if (n < 16)
+					return [
+						'#000',
+						'#a00',
+						'#0a0',
+						'#a50',
+						'#00a',
+						'#a0a',
+						'#0aa',
+						'#aaa',
+						'#555',
+						'#f55',
+						'#5f5',
+						'#ff5',
+						'#55f',
+						'#f5f',
+						'#5ff',
+						'#fff',
+					][n];
+				if (n >= 232)
+					return (
+						'rgb(' +
+						Array(3)
+							.fill(8 + (n - 232) * 10)
+							.join(',') +
+						')'
+					);
+				const cube = [0, 95, 135, 175, 215, 255];
+				return 'rgb(' + [36, 6, 1].map((d) => cube[Math.floor((n - 16) / d) % 6]).join(',') + ')';
+			}
+			// Draw block edges flush with their cells even when the browser font has leading.
+			function block(node, text) {
+				const code = text.codePointAt(0);
+				if (text.length !== 1 || code < 0x2580 || code > 0x259f) return;
+				const { color: ink, backgroundColor: paper } = node.style;
+				const strip = (side, n) =>
+					'linear-gradient(to ' + side + ', ' + ink + ' ' + n * 12.5 + '%, ' + paper + ' 0)';
+				if (code === 0x2580) node.style.background = strip('bottom', 4);
+				else if (code <= 0x2588) node.style.background = strip('top', code - 0x2580);
+				else if (code <= 0x258f) node.style.background = strip('right', 0x2590 - code);
+				else if (code === 0x2590) node.style.background = strip('left', 4);
+				else if (code >= 0x2596) {
+					const quadrants = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14][code - 0x2596];
+					node.style.display = 'grid';
+					node.style.gridTemplateColumns = '1fr 1fr';
+					for (let bit = 1; bit <= 8; bit *= 2) {
+						const part = document.createElement('i');
+						part.style.background = quadrants & bit ? ink : paper;
+						node.append(part);
+					}
+				} else return;
+				node.firstChild.remove();
+			}
+			function drawCells(rows) {
+				grid.style.gridTemplateColumns = 'repeat(' + rows[0].length + ', 20px)';
+				const content = document.createDocumentFragment();
+				rows.forEach((cells, row) =>
+					cells.forEach((cell, col) => {
+						if (!cell.width) return;
+						const node = document.createElement('span');
+						node.textContent = cell.text;
+						node.style.gridColumn = 'span ' + cell.width;
+						const fg = color(cell.fg, '#eee'),
+							bg = color(cell.bg, '#121216');
+						node.style.color = cell.inverse ? bg : fg;
+						node.style.backgroundColor = cell.inverse ? fg : bg;
+						block(node, cell.text);
+						if (cell.bold) node.style.fontWeight = 'bold';
+						if (cell.italic) node.style.fontStyle = 'italic';
+						if (cell.underline) node.style.textDecoration = 'underline';
+						node.onpointerenter = () => {
+							$('#inspect').textContent =
+								`row ${row}, col ${col}   ${JSON.stringify(cell.text)}   fg ${cell.fg}   bg ${cell.bg}`;
+						};
+						content.append(node);
+					}),
+				);
+				grid.replaceChildren(content);
+			}
+			function draw(i) {
+				index = Math.max(0, Math.min(i, last));
+				const { cells, image: png } = state();
+				image.hidden = !native;
+				grid.hidden = native;
+				if (native) image.src = 'data:image/png;base64,' + png;
+				else drawCells(cells);
+				$('#mode').textContent = native ? 'Inspect cells' : 'Native pixels';
+				$('#source').textContent =
+					(native ? 'Native Ghostty' : 'Cell preview · browser font') +
+					'   /   ' +
+					cells[0].length +
+					' × ' +
+					cells.length;
+				$('#inspect').textContent = native ? 'Original PNG' : 'Hover a cell to inspect its colors';
+				seek.value = index;
+				$('#back').disabled = !index;
+				$('#next').disabled = index === last;
+				$('#position').textContent = 'Frame ' + (index + 1) + ' / ' + frames.length;
+				const frame = frames[index];
+				const hold = index && frame.eventCount === frames[index - 1].eventCount;
+				$('#clock').textContent =
+					clock +
+					' · ' +
+					Number(frame.timestamp.toFixed(3)) +
+					' ms' +
+					(hold ? ' · No new output' : '');
+			}
+			function stop() {
+				cancelAnimationFrame(animation);
+				animation = undefined;
+				play.textContent = index === last && timed ? 'Replay' : 'Play';
+			}
+			function start() {
+				if (!timed) return;
+				if (index === last) draw(0);
+				const origin = frames[index].timestamp,
+					startTime = performance.now(),
+					speed = Number($('#speed').value);
+				play.textContent = 'Pause';
+				function tick(now) {
+					const time = origin + (now - startTime) * speed;
+					let next = index;
+					while (next < last && frames[next + 1].timestamp <= time) next++;
+					if (next !== index) draw(next);
+					if (index === last) stop();
+					else animation = requestAnimationFrame(tick);
+				}
+				animation = requestAnimationFrame(tick);
+			}
+			function step(i) {
+				draw(i);
+				stop();
+			}
+			play.onclick = () => (animation === undefined ? start() : stop());
+			$('#speed').onchange = () => {
+				if (animation !== undefined) {
+					stop();
+					start();
+				}
+			};
+			$('#back').onclick = () => step(index - 1);
+			$('#next').onclick = () => step(index + 1);
+			seek.oninput = () => step(Number(seek.value));
+			document.onkeydown = (event) => {
+				if (
+					event.target.matches('input, select') ||
+					(event.key === ' ' && event.target.matches('button')) ||
+					event.altKey ||
+					event.ctrlKey ||
+					event.metaKey
+				)
+					return;
+				if (event.key === 'ArrowLeft') step(index - 1);
+				else if (event.key === 'ArrowRight') step(index + 1);
+				else if (event.key === ' ') play.click();
+				else return;
+				event.preventDefault();
+			};
+			step(index);
+		</script>
+	</body>
+</html>

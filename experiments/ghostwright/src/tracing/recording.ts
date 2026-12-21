@@ -21,6 +21,12 @@ type Change =
 /** Elapsed milliseconds from capture start. Array order breaks timestamp ties. */
 export type RecordingEvent = Readonly<Change & { timestamp: number }>;
 
+/** The display after eventCount events, at an application-supplied time in milliseconds. */
+export interface FrameMark {
+	readonly eventCount: number;
+	readonly timestamp: number;
+}
+
 /** A portable display history. It contains terminal output, never a copy of typed input. */
 export interface Recording {
 	readonly version: 1;
@@ -28,9 +34,13 @@ export interface Recording {
 	readonly backend?: BackendIdentity;
 	readonly viewport: Size;
 	readonly events: readonly RecordingEvent[];
+	/** Optional draw boundaries. Several draws may share an event or a timestamp. */
+	readonly frames?: readonly FrameMark[];
 }
 
 export interface Recorder extends TerminalExtensionDefinition {
+	/** Mark a completed draw, including one that produced no output. */
+	markFrame(timestamp: number): void;
 	/** Freeze the history so far. Valid during the session and after disposal. */
 	snapshot(): Recording;
 }
@@ -43,6 +53,7 @@ export class RecordingLog {
 	readonly #viewport: Size;
 	readonly #backend?: BackendIdentity;
 	readonly #events: RecordingEvent[] = [];
+	readonly #frames: FrameMark[] = [];
 	#bytes = 0;
 	#overflow = false;
 	constructor(viewport: Viewport, backend?: BackendIdentity) {
@@ -91,17 +102,32 @@ export class RecordingLog {
 			timestamp,
 		);
 	}
+	markFrame(timestamp: number, eventCount = this.#events.length): void {
+		const previous = this.#frames.at(-1);
+		if (
+			!Number.isFinite(timestamp) ||
+			timestamp < (previous?.timestamp ?? 0) ||
+			!Number.isSafeInteger(eventCount) ||
+			eventCount < (previous?.eventCount ?? 0) ||
+			eventCount > this.#events.length
+		)
+			throw new InvalidOptionsError('Invalid recording frame time or event count');
+		if (this.#frames.length >= maxEvents) this.#overflow = true;
+		if (!this.#overflow) this.#frames.push(Object.freeze({ eventCount, timestamp }));
+	}
 	snapshot(): Recording {
 		if (this.#overflow)
 			throw new GhostwrightError({
 				code: 'GW_RECORDING_LIMIT',
-				message: 'Recording exceeds 4 MiB or 10,000 events. Replay would be incomplete.',
+				message:
+					'Recording exceeds 4 MiB, 10,000 events or 10,000 frames. Replay would be incomplete.',
 			});
 		return Object.freeze({
 			version: 1,
 			...(this.#backend && { backend: this.#backend }),
 			viewport: this.#viewport,
 			events: Object.freeze(this.#events.slice()),
+			...(this.#frames.length && { frames: Object.freeze(this.#frames.slice()) }),
 		});
 	}
 }
@@ -121,6 +147,14 @@ export function recordingFor(screen: ScreenReader): Recording {
 /** Attach once as a terminal extension. Input and private OSC descriptions stay out of the recording. */
 export function createRecorder(): Recorder {
 	let log: RecordingLog | undefined;
+	function attached(): RecordingLog {
+		if (!log)
+			throw new GhostwrightError({
+				code: 'GW_RECORDING_STATE',
+				message: 'Attach the recorder to a terminal first',
+			});
+		return log;
+	}
 	return {
 		id: 'ghostwright.recording',
 		setup({ current, backend, onOutput, onAction, onFrame }) {
@@ -149,14 +183,8 @@ export function createRecorder(): Recorder {
 				liveRecordings.delete(frame);
 			};
 		},
-		snapshot() {
-			if (!log)
-				throw new GhostwrightError({
-					code: 'GW_RECORDING_STATE',
-					message: 'Attach the recorder to a terminal first',
-				});
-			return log.snapshot();
-		},
+		markFrame: (timestamp) => attached().markFrame(timestamp),
+		snapshot: () => attached().snapshot(),
 	};
 }
 
@@ -220,6 +248,19 @@ export function parseRecording(json: string): Recording {
 				break;
 			default:
 				throw new AssetIntegrityError('Unknown recording event');
+		}
+	}
+	if (data.frames !== undefined) {
+		if (!Array.isArray(data.frames) || data.frames.length > maxEvents)
+			throw new AssetIntegrityError('Invalid recording frames');
+		for (const frame of data.frames) {
+			if (!Number.isSafeInteger(frame?.eventCount))
+				throw new AssetIntegrityError('Invalid recording frame event count');
+			try {
+				log.markFrame(frame.timestamp, frame.eventCount);
+			} catch (cause) {
+				throw new AssetIntegrityError('Invalid recording frame', { cause });
+			}
 		}
 	}
 	return log.snapshot();

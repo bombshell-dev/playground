@@ -60,3 +60,11 @@ export function describeColor(color: TerminalColor | undefined): string {
 	if (color.kind === 'palette') return `palette:${color.index}`;
 	return 'default';
 }
+
+export function formatColor(value: TerminalColor): string {
+	if (value.kind === 'default') return 'default';
+	if (value.kind === 'palette') return `palette:${value.index}`;
+	return (
+		'#' + [value.red, value.green, value.blue].map((n) => n.toString(16).padStart(2, '0')).join('')
+	);
+}

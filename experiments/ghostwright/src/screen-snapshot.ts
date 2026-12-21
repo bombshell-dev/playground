@@ -1,5 +1,6 @@
+import { formatColor } from './styles.ts';
 import { InvalidOptionsError } from './errors.ts';
-import type { ScreenCell, ScreenReader, ScreenSnapshot, TerminalColor } from './types.ts';
+import type { ScreenCell, ScreenReader, ScreenSnapshot } from './types.ts';
 
 export interface SnapshotAssertions<R = void> {
 	/** Snapshot the viewport, visible text, cell attributes, cursor and pointer shape. */
@@ -29,13 +30,6 @@ export function formatTextSnapshot(received: unknown): string {
 	return rows(readScreen(received)).join('\n');
 }
 
-function color(value: Exclude<TerminalColor, { kind: 'default' }>): string {
-	if (value.kind === 'palette') return `palette:${value.index}`;
-	return (
-		'#' + [value.red, value.green, value.blue].map((n) => n.toString(16).padStart(2, '0')).join('')
-	);
-}
-
 function attributes(cell: ScreenCell): string {
 	const { style } = cell;
 	const parts: string[] = [];
@@ -53,10 +47,10 @@ function attributes(cell: ScreenCell): string {
 	] as const)
 		if (style[flag]) parts.push(flag);
 	if (style.underline) parts.push(`underline=${style.underline}`);
-	if (style.foreground.kind !== 'default') parts.push(`fg=${color(style.foreground)}`);
-	if (style.background.kind !== 'default') parts.push(`bg=${color(style.background)}`);
+	if (style.foreground.kind !== 'default') parts.push(`fg=${formatColor(style.foreground)}`);
+	if (style.background.kind !== 'default') parts.push(`bg=${formatColor(style.background)}`);
 	if (style.underlineColor && style.underlineColor.kind !== 'default')
-		parts.push(`underlineColor=${color(style.underlineColor)}`);
+		parts.push(`underlineColor=${formatColor(style.underlineColor)}`);
 	if (cell.hyperlink) parts.push(`href=${JSON.stringify(cell.hyperlink)}`);
 	return parts.join(' ');
 }

@@ -210,6 +210,39 @@ The recorder excludes keyboard input and private extension descriptions.
 **Output may still echo secrets.** Only replay trusted recordings.
 See [recording semantics](docs/architecture.md#display-recordings).
 
+### Step through a recording
+
+Use `ghostwright/viewer` to save a standalone HTML file. It opens offline
+and includes playback speed, a frame slider and a cell color inspector.
+
+```ts
+import { writeFile } from 'node:fs/promises';
+import { createRecorder, createTerminal } from 'ghostwright';
+import { renderRecordingHtml } from 'ghostwright/viewer';
+
+const recorder = createRecorder();
+await using terminal = await createTerminal({ extensions: [recorder] });
+terminal.appIO.output.write('Waiting');
+recorder.markFrame(0);
+recorder.markFrame(125); // The second draw emitted no bytes.
+terminal.appIO.output.write('\rReady  ');
+recorder.markFrame(250);
+
+const html = await renderRecordingHtml(recorder.snapshot(), { title: 'Loading' });
+await writeFile('replay.html', html, { mode: 0o600 });
+```
+
+For a simulation, call `markFrame(elapsedMilliseconds)` after each draw.
+A mark includes all writes so far. With no marks, the viewer follows the
+original display events and their capture timestamps. Equal timestamps
+are individually accessible by stepping. Pass `failure` with the assertion
+message to open on the final draw. Treat the HTML as sensitive test output.
+
+The portable preview uses browser fonts and approximate terminal colors
+for palette entries. It omits graphics, cursor and pointer overlays.
+For actual glyph pixels, the Playground native Ghostty renderer can export
+the same viewer with PNGs.
+
 ## Read earlier output
 
 Screen queries cover the visible viewport. Use `await terminal.history.read()`
@@ -237,7 +270,7 @@ For a PTY, `withTerminal` and the [Vitest fixture](docs/test-runners.md) also sa
 
 ## Explore further
 
-- [Integrate Vitest, Jest, or Effection](docs/test-runners.md) and use your runner’s own assertions.
+- [Integrate Deno, Vitest, Jest, or Effection](docs/test-runners.md) and use your runner’s own assertions.
 - [Check styles, cursor position, and transient output](docs/choosing-assertions.md) across redraws.
 - [Capture a sequence](docs/scoped-execution.md) to check intermediate states during a redraw.
 - [Write a custom locator or matcher](docs/scoped-execution.md#matchers) and [extend keyboard or emulator behavior](docs/extensions.md).

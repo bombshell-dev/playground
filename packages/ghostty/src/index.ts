@@ -2,6 +2,7 @@ import { execFile, type ExecFileException } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { GhostwrightError, type Recording } from 'ghostwright';
+import { presentationFrames } from 'ghostwright/viewer';
 import { png } from './png.ts';
 
 const run = promisify(execFile);
@@ -78,11 +79,24 @@ export async function screenshot(
 	return (await render(recording, { ...options, all: false }))[0]!;
 }
 
-/** Replay once in a single native terminal, preserving event order and elapsed milliseconds. */
+/** Capture marked draws on their simulation clock, or each event on the capture clock. */
 export async function renderFrames(
 	recording: Recording,
 	options: RenderOptions = {},
 ): Promise<readonly { timestamp: number; png: Buffer }[]> {
-	const frames = await render(recording, { ...options, all: true });
-	return frames.map((image, i) => ({ timestamp: recording.events[i]!.timestamp, png: image }));
+	const timeline = presentationFrames(recording);
+	// The native reader emits a PNG after each event. A leading empty write
+	// lets it capture a marked blank screen before the first real event.
+	const blank = timeline[0]?.eventCount === 0;
+	const input = blank
+		? {
+				...recording,
+				events: [{ kind: 'output' as const, base64: '', timestamp: 0 }, ...recording.events],
+			}
+		: recording;
+	const frames = await render(input, { ...options, all: true });
+	return timeline.map(({ timestamp, eventCount }) => ({
+		timestamp,
+		png: frames[blank ? eventCount : eventCount - 1]!,
+	}));
 }

@@ -1,8 +1,14 @@
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { createRecorder, parseRecording, replayTrace, withTerminal } from 'ghostwright';
+import {
+	createRecorder,
+	createTerminal,
+	parseRecording,
+	replayTrace,
+	withTerminal,
+} from 'ghostwright';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { screenshot } from '../src/index.ts';
+import { renderFrames, screenshot } from '../src/index.ts';
 import type * as screenshots from '../src/screenshots.ts';
 // oxlint-disable-next-line import/no-unassigned-import -- Install the screenshot matcher on Vitest's expect.
 import '../src/vitest.ts';
@@ -70,5 +76,27 @@ test.runIf(process.env.GHOSTWRIGHT_NATIVE === '1')(
 			expect(await baseline('saved')).toEqual(await baseline('live'));
 			expect(await baseline('trace')).toEqual(await baseline('live'));
 		}
+	},
+);
+
+test.runIf(process.env.GHOSTWRIGHT_NATIVE === '1')(
+	'native playback follows marked draws, including a blank start and an unchanged draw',
+	async () => {
+		const recorder = createRecorder();
+		await using terminal = await createTerminal({
+			viewport: { columns: 8, rows: 2 },
+			extensions: [recorder],
+		});
+		recorder.markFrame(0);
+		terminal.appIO.output.write('A');
+		terminal.appIO.output.write('B');
+		recorder.markFrame(0);
+		recorder.markFrame(15.625);
+		const recording = parseRecording(JSON.stringify(recorder.snapshot()));
+		const frames = await renderFrames(recording);
+		expect(frames.map(({ timestamp }) => timestamp)).toEqual([0, 0, 15.625]);
+		expect(frames[0]!.png).not.toEqual(frames[1]!.png);
+		expect(frames[1]!.png).toEqual(await screenshot(recording));
+		expect(frames[2]!.png).toEqual(frames[1]!.png);
 	},
 );
