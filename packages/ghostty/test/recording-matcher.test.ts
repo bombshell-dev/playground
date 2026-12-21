@@ -1,3 +1,4 @@
+import { render } from 'ghostwright/viewer';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import {
@@ -8,7 +9,7 @@ import {
 	withTerminal,
 } from 'ghostwright';
 import { expect, onTestFinished, test, vi } from 'vitest';
-import { renderFrames, screenshot } from '../src/index.ts';
+import { ghostty, renderFrames, screenshot } from '../src/index.ts';
 import type * as screenshots from '../src/screenshots.ts';
 // oxlint-disable-next-line import/no-unassigned-import -- Install the screenshot matcher on Vitest's expect.
 import '../src/vitest.ts';
@@ -98,5 +99,46 @@ test.runIf(process.env.GHOSTWRIGHT_NATIVE === '1')(
 		expect(frames[0]!.png).not.toEqual(frames[1]!.png);
 		expect(frames[1]!.png).toEqual(await screenshot(recording));
 		expect(frames[2]!.png).toEqual(frames[1]!.png);
+	},
+);
+
+test.runIf(process.env.GHOSTWRIGHT_NATIVE === '1')(
+	'the viewer renders the selected draws at 2× with preceding setup and a resize',
+	async () => {
+		await using terminal = await createTerminal({
+			viewport: { columns: 8, rows: 2 },
+			renderer: ghostty({ pointer: true }),
+		});
+		const { output } = terminal.appIO;
+		output.write('Total: ');
+		const clip = await terminal.capture(async ({ frame }) => {
+			await frame(0, () => {
+				output.write('1');
+				output.write('2');
+			});
+			await frame(125, () => {});
+			await frame(250, async ({ mouse, resize }) => {
+				await resize({ columns: 12, rows: 3 });
+				await mouse.hover({ column: 4, row: 1 });
+			});
+		});
+		const html = await render(clip);
+		const data = JSON.parse(html.match(/id="data">([^<]+)<\/script>/)![1]!);
+		expect(data.pixelRatio).toBe(2);
+		expect(data.frames.map((frame: { timestamp: number }) => frame.timestamp)).toEqual([
+			0, 125, 250,
+		]);
+		expect(Object.keys(data.states)).toEqual(['3', '5']);
+		const image = (id: number): Buffer => Buffer.from(JSON.parse(data.states[id]).image, 'base64');
+		const initial = {
+			...clip.recording,
+			frames: undefined,
+			events: clip.recording.events.slice(0, 3),
+		};
+		expect(image(3)).toEqual(await screenshot(initial, { pixelRatio: 2 }));
+		expect(image(5)).toEqual(await screenshot(clip.recording, { pixelRatio: 2, pointer: true }));
+		const standard = await screenshot(initial);
+		expect(image(3).readUInt32BE(16)).toBeGreaterThan(standard.readUInt32BE(16) * 1.8);
+		expect(image(3).readUInt32BE(20)).toBeGreaterThan(standard.readUInt32BE(20) * 1.8);
 	},
 );

@@ -22,6 +22,37 @@ also come from a PTY trace with `(await replayTrace(directory)).toRecording()`.
 Treat files as sensitive. Applications may echo input or include credentials
 in link targets. Render only trusted fixtures.
 
+## Render a captured interaction
+
+After [building the renderer](#build-and-try-it), choose it as a terminal
+default or pass it to `render` when exporting a particular clip.
+
+```ts
+import { writeFile } from 'node:fs/promises';
+import { createTerminal, textLocator } from 'ghostwright';
+import { render } from 'ghostwright/viewer';
+import { ghostty } from '@ghostwright/ghostty';
+
+await using terminal = await createTerminal({
+	viewport: { columns: 20, rows: 3 },
+	renderer: ghostty({ pointer: true }),
+});
+terminal.appIO.output.write('Save');
+const clip = await terminal.capture(({ mouse }) => mouse.hover(textLocator('Save')));
+
+await writeFile('hover.html', await render(clip));
+await writeFile('small.html', await render(clip, { renderer: ghostty({ pixelRatio: 1 }) }));
+```
+
+`ghostty()` starts the renderer only when exporting the clip. It defaults
+to 2× for high-density screens. Ghostty rasterizes the font and pointer
+at that resolution and the viewer declares the PNG density to the browser.
+Font metrics round to whole pixels, so logical sizes may differ slightly
+between densities. Use `render(clip, { renderer: null })` for cells alone.
+
+`screenshot()` and `renderFrames()` default to 1× to preserve existing
+baselines. Both accept `{ pixelRatio: 2 }`.
+
 ## Build and try it
 
 Run the [TTY setup](../tty/README.md#setup) first. The renderer uses Zig
@@ -180,7 +211,10 @@ test with `-u` after review to regenerate the details.
 ## What is captured
 
 One process reads the recording on stdin and replays its events into one
-native Ghostty terminal. It returns the final frame or one frame per event.
+native Ghostty terminal. It returns the final screenshot or one image per distinct marked state.
+Replay applies earlier writes, resizes and pointer events before drawing
+the first selected state. Repeated draws reuse the PNG at each timestamp.
+Without marks, every event produces an image.
 The display stays alive across output, resizes and hover changes. The text
 cursor is captured in its hidden blink phase when blinking is enabled.
 Ghostty draws the terminal surface. Desktop URL banners are separate UI.
@@ -199,7 +233,10 @@ release and the next output share the resulting picture if they arrive
 within 1/30 of a second. This keeps the previous shape from lingering over
 the next target during slow playback.
 
-The native helper accepts
-up to 8 MiB of JSON and the parent buffers up to 128 MiB of raw pixels per
-call. This experiment is intended for short fixtures. It uses Ghostty's
-internal Zig APIs, so recheck both backends when updating the pin.
+The native helper accepts up to 8 MiB of JSON. The parent encodes one
+raw frame at a time and retains up to 128 MiB of PNGs per call. The HTML
+viewer limits embedded states to 32 MiB. For larger captures, select fewer
+draws or use 1×.
+
+The helper uses Ghostty's internal Zig APIs, so recheck both backends
+when updating the pin.

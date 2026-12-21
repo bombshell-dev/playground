@@ -1,4 +1,5 @@
 export { composeOperation, createKeyboardOperations } from '../operations.ts';
+import { animationFrames, type AnimationFrame, type AnimationOptions } from '../animation.ts';
 import type { TerminalProgram } from '../operations.ts';
 import { call, scoped, type Operation } from 'effection';
 import type {
@@ -21,6 +22,7 @@ import {
 	useSession,
 	captureOperation,
 	type CaptureOptions,
+	type Capture,
 	type AsyncExecution,
 } from '../execution.ts';
 import { recordFailure, recordSuccess } from '../tracing/outcome.ts';
@@ -28,6 +30,29 @@ import type { ScreenQueries } from '../queries.ts';
 import type { WaitForOptions } from '../wait-for.ts';
 import type { MouseTarget, DragOffset, WheelDelta } from '../mouse.ts';
 import type { RegionLocator } from '../locators.ts';
+
+interface FrameScope<T> {
+	frame<Result>(timeMs: number, draw: (child: T) => Operation<Result>): Operation<Result>;
+}
+
+type DrawBody<Result = unknown> = (
+	child: EffectionTerminal & FrameScope<EffectionTerminal>,
+) => Operation<Result>;
+
+/** Build a reusable animation whose draws run in the capture's Effection scope. */
+export function animate<Result, T = EffectionTerminal>(
+	options: AnimationOptions,
+	draw: (terminal: T, frame: AnimationFrame) => Operation<Result>,
+) {
+	const frames = animationFrames(options);
+	return function* ({ frame }: FrameScope<T>): Operation<Result[]> {
+		const values: Result[] = [];
+		for (const sample of frames) {
+			values.push(yield* frame(sample.timeMs, (terminal) => draw(terminal, sample)));
+		}
+		return values;
+	};
+}
 
 type OperationQueries = {
 	[K in keyof ScreenQueries]: ScreenQueries[K] extends (...args: infer A) => Promise<infer R>
@@ -40,6 +65,7 @@ export class EffectionTerminal {
 	readonly inner: AsyncExecution;
 	constructor(inner: AsyncExecution) {
 		this.inner = inner;
+		this.capture = this.capture.bind(this);
 	}
 	/** Bridge Promise APIs through a child of the invoking scope, not the session owner. */
 	private invoke<T>(body: (terminal: AsyncExecution) => Promise<T>): Operation<T> {
@@ -54,18 +80,31 @@ export class EffectionTerminal {
 	}
 	waitFor = <T>(callback: () => T | PromiseLike<T>, options?: WaitForOptions): Operation<T> =>
 		this.invoke((inner) => inner.waitFor(callback, options));
-	capture = (
+	capture<Result>(body: DrawBody<Result>): Operation<Capture<Result>>;
+	capture<Result>(
+		options: CaptureOptions & { until?: undefined },
+		body: DrawBody<Result>,
+	): Operation<Capture<Result>>;
+	capture<Result>(
 		options: CaptureOptions,
-		body: (terminal: EffectionTerminal) => Operation<unknown>,
-	): ReturnType<typeof captureOperation> =>
-		this.inner.runOperation(() =>
-			captureOperation(
-				this.inner.session,
-				options,
-				(terminal) => body(new EffectionTerminal(terminal)),
-				this.inner.keyboardMiddleware,
-			),
+		body: (terminal: EffectionTerminal) => Operation<Result>,
+	): Operation<Capture<Result>>;
+	capture(first: CaptureOptions | DrawBody, body?: DrawBody): Operation<Capture> {
+		return this.inner.runOperation(() =>
+			captureOperation(this.inner, {
+				options: typeof first === 'function' ? {} : first,
+				body: (child, clip) => {
+					const terminal = new EffectionTerminal(child);
+					const run = typeof first === 'function' ? first : body!;
+					const frame = <T>(
+						time: number,
+						draw: (child: EffectionTerminal) => Operation<T>,
+					): Operation<T> => clip.frame(time, () => draw(terminal));
+					return run(Object.assign(terminal, { frame }));
+				},
+			}),
 		);
+	}
 	/** Invoke a program directly in the caller scope through owned capabilities. */
 	execute = <T>(program: TerminalProgram<T>): Operation<T> => this.inner.runOperation(program);
 	keyboard = {

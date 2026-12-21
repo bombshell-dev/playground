@@ -17,6 +17,8 @@ import {
 	sequence,
 	settled,
 	replayTrace,
+	replayRecording,
+	failedRecording,
 	type TerminalExtensionDefinition,
 	type TerminalLaunchOptions,
 	type RegionInspection,
@@ -208,9 +210,8 @@ test('capture overflow, timeout, and process exit fail distinctly', async () => 
 test('capture stops at the first endpoint while its callback finishes later work', async () => {
 	await withTerminal(launch(), async (ui) => {
 		expect((await ui.screen.findBy(field)).text()).toContain('Ready');
-		let callbackFinished = false;
 		let child: typeof ui | undefined;
-		const recording = await ui.capture(
+		const clip = await ui.capture(
 			{ until: field.satisfies(textContains('Loading')) },
 			async (scope) => {
 				child = scope;
@@ -219,17 +220,20 @@ test('capture stops at the first endpoint while its callback finishes later work
 				await scope.keyboard.type('m');
 				await scope.waitFor(() => expect(scope.screen.getBy(field).text()).toContain('Saved'));
 				expect(scope.signal.aborted).toBe(false);
-				callbackFinished = true;
+				return scope.screen.getBy(field).text().trim();
 			},
 		);
-		expect(callbackFinished).toBe(true);
+		expect(clip.value).toBe('Saved');
+		const replay = [];
+		for await (const frame of replayRecording(clip.recording)) replay.push(frame.screen);
+		expect(replay.at(-1)!.lines[0]!.text.trim()).toBe('Loading');
 		expect(child!.signal.aborted).toBe(true);
 		expect(
-			recording.observations
+			clip.observations
 				.filter((o) => o.kind === 'extension')
 				.map((o) => field.resolve(o)[0]!.text().trim()),
 		).toEqual(['Loading']);
-		expect(field.resolve(recording.observations.at(-1)!)[0]!.text()).toContain('Loading');
+		expect(field.resolve(clip.observations.at(-1)!)[0]!.text()).toContain('Loading');
 		await expect(child!.keyboard.type('x')).rejects.toThrow();
 		await ui.waitFor(() => expect(ui.screen.getBy(field).text()).toContain('Saved'));
 	});
@@ -289,8 +293,8 @@ test('the capture deadline still owns callback work after the endpoint', async (
 		expect((await ui.screen.findBy(field)).text()).toContain('Ready');
 		let reachedEndpoint = false;
 		let child: typeof ui | undefined;
-		await expect(
-			ui.capture(
+		const failure = await ui
+			.capture(
 				{ timeoutMs: 250, until: field.satisfies(textContains('Loading')) },
 				async (scope) => {
 					child = scope;
@@ -299,8 +303,12 @@ test('the capture deadline still owns callback work after the endpoint', async (
 					reachedEndpoint = true;
 					await new Promise(() => {});
 				},
-			),
-		).rejects.toMatchObject({ code: 'GW_CAPTURE_TIMEOUT' });
+			)
+			.catch((cause: unknown) => cause);
+		expect(failure).toMatchObject({ code: 'GW_CAPTURE_TIMEOUT' });
+		const frames = [];
+		for await (const frame of replayRecording(failedRecording(failure)!)) frames.push(frame.screen);
+		expect(frames.at(-1)!.lines[0]!.text.trim()).toBe('Loading');
 		expect(reachedEndpoint).toBe(true);
 		expect(child!.signal.aborted).toBe(true);
 		await ui.waitFor(() => expect(ui.screen.getBy(field).text()).toContain('Saved'));
@@ -353,8 +361,11 @@ test('native Effection capture uses the same matcher and recording core', async 
 				{ until: field.satisfies(textContains('Saved')) },
 				function* (child) {
 					yield* child.keyboard.type('m');
+					return 'sent';
 				},
 			);
+			expect(capture.value).toBe('sent');
+			expect(capture.recording.frames?.length).toBeGreaterThan(0);
 			expect(field.resolve(capture.observations.at(-1)!)[0]!.text()).toContain('Saved');
 		});
 	});

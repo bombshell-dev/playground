@@ -70,16 +70,42 @@ export function createKeyboardOperations(options: {
 /** Reusable work receives capabilities, never a raw driver or captured Scope. */
 export type TerminalProgram<Result> = (terminal: ExecutionOperations) => Operation<Result>;
 
+/** A reusable program can opt into timed draws when run inside a capture. */
+export type RecordingProgram<Result> = (
+	terminal: ExecutionOperations & {
+		readonly signal: AbortSignal;
+		frame<T>(timeMs: number, draw: TerminalProgram<T>): Operation<T>;
+	},
+) => Operation<Result>;
+
+export type ProgramCaptureArgs<T> =
+	| [body: RecordingProgram<T>]
+	| [options: CaptureOptions & { until?: undefined }, body: RecordingProgram<T>]
+	| [options: CaptureOptions, body: TerminalProgram<T>];
+
 /** Capabilities available to a terminal program and its nested captures. */
 export interface ExecutionOperations {
 	readonly keyboard: KeyboardOperations;
-	capture(options: CaptureOptions, body: TerminalProgram<unknown>): Operation<Capture>;
+	capture<T>(body: RecordingProgram<T>): Operation<Capture<T>>;
+	capture<T>(
+		options: CaptureOptions & { until?: undefined },
+		body: RecordingProgram<T>,
+	): Operation<Capture<T>>;
+	capture<T>(options: CaptureOptions, body: TerminalProgram<T>): Operation<Capture<T>>;
+	capture<T>(...args: ProgramCaptureArgs<T>): Operation<Capture<T>>;
 }
 
-/** Subscribe before invoking the continuation; retain capture's completion rules. */
-export function captureProgram(
+/** Wrap reusable work without binding a terminal or running it yet. */
+export function captureProgram<T>(body: RecordingProgram<T>): TerminalProgram<Capture<T>>;
+export function captureProgram<T>(
+	options: CaptureOptions & { until?: undefined },
+	body: RecordingProgram<T>,
+): TerminalProgram<Capture<T>>;
+export function captureProgram<T>(
 	options: CaptureOptions,
-	body: TerminalProgram<unknown>,
-): TerminalProgram<Capture> {
-	return (terminal) => terminal.capture(options, body);
+	body: TerminalProgram<T>,
+): TerminalProgram<Capture<T>>;
+/** Defer the capture until the caller supplies a terminal. */
+export function captureProgram<T>(...args: ProgramCaptureArgs<T>): TerminalProgram<Capture<T>> {
+	return (terminal) => terminal.capture(...args);
 }

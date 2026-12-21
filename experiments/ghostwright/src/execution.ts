@@ -3,6 +3,7 @@ import {
 	type KeyboardMiddleware,
 	type ExecutionOperations,
 	type TerminalProgram,
+	type ProgramCaptureArgs,
 } from './operations.ts';
 import {
 	action,
@@ -29,6 +30,7 @@ import { DEFAULT_ASSERTION_TIMEOUT_MS } from './types.ts';
 import type { RegionLocator } from './locators.ts';
 import type { RegionInspection } from './inspection.ts';
 import type { Condition } from './conditions.ts';
+import { beginClip, failedCapture, type CaptureEvidence } from './tracing/recording.ts';
 import type { Observation } from './observations.ts';
 import { TerminalSession } from './terminal/session.ts';
 import type {
@@ -50,18 +52,78 @@ import { locatedMouse, type LocatedMouse } from './mouse.ts';
 export interface CaptureOptions {
 	/** Appended inside inherited middleware for this capture and its children. */
 	readonly keyboardMiddleware?: readonly KeyboardMiddleware[];
-	readonly until: Condition;
+	readonly until?: Condition;
+	/** Include exact input only in this scope. Redacted actions always omit their payload. */
+	readonly input?: 'metadata' | 'bytes';
 	readonly timeoutMs?: number;
 	readonly maxObservations?: number;
 	readonly maxBytes?: number;
 	readonly signal?: AbortSignal;
 }
-export interface Capture {
+export interface Capture<Result = unknown> extends CaptureEvidence {
+	/** Stable directory of the exported replay when artifacts are enabled. */
+	readonly artifactPath?: string;
 	readonly baseline: Observation;
 	readonly startedAt: number;
 	readonly completedAt: number;
 	readonly observations: readonly Observation[];
+	readonly value: Result;
 }
+
+type Action<T, Result> = (terminal: T) => Result | PromiseLike<Result>;
+export type Frame<T = unknown> = <Result>(
+	timeMs: number,
+	draw: Action<T, Result>,
+) => Promise<Result>;
+type DrawBody<T, Result = unknown> = Action<T & { frame: Frame<T> }, Result>;
+
+export interface AsyncCapture<T> {
+	<Result>(body: DrawBody<T, Result>): Promise<Capture<Result>>;
+	<Result>(
+		options: CaptureOptions & { until?: undefined },
+		body: DrawBody<T, Result>,
+	): Promise<Capture<Result>>;
+	<Result>(options: CaptureOptions, body: Action<T, Result>): Promise<Capture<Result>>;
+}
+
+// Start user callbacks outside the Effection dispatcher so they can call back into the child.
+function invokeCallback<T>(callback: () => T | PromiseLike<T>): Operation<T> {
+	return call(() => Promise.resolve().then(callback));
+}
+
+/** Project the child as a PTY or stream terminal before invoking the callback. */
+export function asyncCapture<T extends object>(
+	owner: AsyncExecution,
+	project: (child: AsyncExecution) => T,
+): AsyncCapture<T> {
+	function capture<Result>(body: DrawBody<T, Result>): Promise<Capture<Result>>;
+	function capture<Result>(
+		options: CaptureOptions & { until?: undefined },
+		body: DrawBody<T, Result>,
+	): Promise<Capture<Result>>;
+	function capture<Result>(
+		options: CaptureOptions,
+		body: Action<T, Result>,
+	): Promise<Capture<Result>>;
+	function capture(first: CaptureOptions | DrawBody<T>, body?: DrawBody<T>): Promise<Capture> {
+		return owner.execute(() =>
+			captureOperation(owner, {
+				options: typeof first === 'function' ? {} : first,
+				body: (child, clip) =>
+					invokeCallback(() => {
+						child.signal.throwIfAborted();
+						const terminal = project(child);
+						const run = typeof first === 'function' ? first : body!;
+						const frame: Frame<T> = (time, draw) =>
+							child.execute(() => clip.frame(time, () => invokeCallback(() => draw(terminal))));
+						return run(Object.assign(terminal, { frame }));
+					}),
+			}),
+		);
+	}
+	return capture;
+}
+
 const error = (code: string, message: string): GhostwrightError =>
 	new GhostwrightError({ code, message });
 function timeout(milliseconds: number, failure: (ms: number) => Error): Operation<never> {
@@ -190,15 +252,7 @@ export class AsyncExecution {
 				write: (...args: Parameters<typeof keyboard.write>) =>
 					this.#owned(() => keyboard.write(...args)),
 			}),
-			capture: (options: CaptureOptions, body: TerminalProgram<unknown>) =>
-				this.#owned(() =>
-					captureOperation(
-						session,
-						options,
-						(child) => body(child.operations),
-						this.keyboardMiddleware,
-					),
-				),
+			capture: this.#captureProgram.bind(this),
 		});
 		this.keyboard = {
 			press: (...args) => this.execute((t) => t.keyboard.press(...args)),
@@ -239,6 +293,22 @@ export class AsyncExecution {
 				waitFor: this.waitFor,
 			}),
 		});
+	}
+	#captureProgram<T>(...args: ProgramCaptureArgs<T>): Operation<Capture<T>> {
+		const [first, body] = args;
+		return this.#owned(() =>
+			captureOperation(this, {
+				options: typeof first === 'function' ? {} : first,
+				body: (child, clip) => {
+					const run = typeof first === 'function' ? first : body!;
+					return run({
+						...child.operations,
+						signal: child.signal,
+						frame: (time, draw) => clip.frame(time, () => draw(child.operations)),
+					});
+				},
+			}),
+		);
 	}
 	*#owned<T>(operation: () => Operation<T>): Operation<T> {
 		this.signal.throwIfAborted();
@@ -300,18 +370,7 @@ export class AsyncExecution {
 		);
 	resize = (viewport: Viewport): Promise<ActionReceipt> =>
 		this.#promise(() => this.session.resize(viewport, this.signal));
-	capture = (
-		options: CaptureOptions,
-		body: (execution: AsyncExecution) => Promise<unknown>,
-	): Promise<Capture> =>
-		this.#run(() =>
-			captureOperation(
-				this.session,
-				options,
-				(child) => call(() => Promise.resolve().then(() => body(child))),
-				this.keyboardMiddleware,
-			),
-		);
+	capture = asyncCapture<AsyncExecution>(this, (child) => child);
 }
 
 function* resolveTarget(
@@ -355,33 +414,43 @@ export function* execution(
 	});
 }
 
-/** Observe from the baseline until both the condition and scoped callback finish. */
-// oxlint-disable-next-line bombshell-dev/max-params -- shared async/operation capture executor
-export function* captureOperation(
-	session: TerminalSession,
-	options: CaptureOptions,
-	body: (execution: AsyncExecution) => Operation<unknown>,
-	inherited = session.options.keyboardMiddleware ?? [],
-): Operation<Capture> {
+// A child capture contributes to the outer recording. Export only at the root.
+const captureChildren = new WeakSet<AsyncExecution>();
+
+type CaptureBody<T> = (
+	execution: AsyncExecution,
+	clip: ReturnType<typeof beginClip>,
+) => Operation<T>;
+/** Stop the recording at the first match and join the action for its return value. */
+export function* captureOperation<T>(
+	owner: AsyncExecution,
+	{ options, body }: { options: CaptureOptions; body: CaptureBody<T> },
+): Operation<Capture<T>> {
+	const { session, keyboardMiddleware } = owner;
+	const artifacts = captureChildren.has(owner) ? undefined : session.artifacts;
 	const max = options.maxObservations ?? 1000,
 		maxBytes = options.maxBytes ?? 64 * 1024 * 1024;
 	if (!Number.isSafeInteger(max) || max <= 0 || !Number.isSafeInteger(maxBytes) || maxBytes <= 0)
 		throw new InvalidOptionsError('Capture limits must be positive safe integers');
-	return yield* bounded(
+	let active: ReturnType<typeof beginClip> | undefined;
+	const operation = bounded(
 		scoped(function* () {
 			const child = yield* execution(session, [
-				...inherited,
+				...keyboardMiddleware,
 				...(options.keyboardMiddleware ?? []),
 			]);
+			captureChildren.add(child);
 			const startedAt = performance.now(),
 				baseline = session.observations.current();
-			const state = options.until.create(startedAt),
+			const clip = beginClip(session, { signal: child.signal, input: options.input });
+			active = clip;
+			const state = options.until?.create(startedAt),
 				observations: Observation[] = [];
-			state.baseline?.(baseline);
-			const completion = withResolvers<Capture>();
+			state?.baseline?.(baseline);
+			const completion = withResolvers<{ completedAt: number } & CaptureEvidence>();
 			let bytes = 0,
 				finished = false;
-			const recording = yield* resource<{ stop(): void }>(function* (provide) {
+			const recording = yield* resource<{ stop(): void; finish(): void }>(function* (provide) {
 				let timer: ReturnType<typeof setTimeout> | undefined;
 				let off = (): void => {},
 					offStatus = (): void => {};
@@ -393,14 +462,7 @@ export function* captureOperation(
 				};
 				const finish = (): void => {
 					stop();
-					completion.resolve(
-						Object.freeze({
-							baseline,
-							startedAt,
-							completedAt: performance.now(),
-							observations: Object.freeze([...observations]),
-						}),
-					);
+					completion.resolve({ completedAt: performance.now(), ...clip.finish() });
 				};
 				const fail = (cause: unknown): void => {
 					stop();
@@ -408,7 +470,7 @@ export function* captureOperation(
 				};
 				const schedule = (): void => {
 					clearTimeout(timer);
-					if (!finished && state.wakeAt !== undefined)
+					if (!finished && state && state.wakeAt !== undefined)
 						timer = setTimeout(
 							() => {
 								try {
@@ -432,7 +494,7 @@ export function* captureOperation(
 								'Capture storage limit exceeded; recording is incomplete',
 							);
 						observations.push(observation);
-						if (state.observe(observation)) finish();
+						if (state?.observe(observation)) finish();
 						else schedule();
 					} catch (cause) {
 						fail(cause);
@@ -444,7 +506,7 @@ export function* captureOperation(
 				});
 				schedule();
 				try {
-					yield* provide({ stop });
+					yield* provide({ stop, finish });
 				} finally {
 					stop();
 				}
@@ -452,10 +514,20 @@ export function* captureOperation(
 			try {
 				const cause = ended(session);
 				if (cause) throw cause;
-				const task = yield* spawn(() => body(child));
+				const task = yield* spawn(function* () {
+					const value = yield* body(child, clip);
+					if (!state && !finished) recording.finish();
+					return value;
+				});
 				const result = yield* completion.operation;
-				yield* task;
-				return result;
+				const value = yield* task;
+				return Object.freeze({
+					baseline,
+					startedAt,
+					observations: Object.freeze(observations),
+					...result,
+					value,
+				});
 			} finally {
 				recording.stop();
 			}
@@ -468,6 +540,19 @@ export function* captureOperation(
 			),
 		options.signal,
 	);
+	let result: Capture<T>;
+	try {
+		result = yield* operation;
+	} catch (cause) {
+		active?.fail(cause);
+		const evidence = active && failedCapture(cause);
+		if (artifacts && evidence && cause instanceof Object)
+			yield* call(() => artifacts.failure(evidence, cause));
+		throw cause;
+	}
+	// Export is outside the action timeout and does not advance its timeline.
+	const artifactPath = artifacts && (yield* call(() => artifacts.capture(result)));
+	return artifactPath ? Object.freeze({ ...result, artifactPath }) : result;
 }
 
 /** Cancellation waits for bounded acquisition and closes even a late launch. */

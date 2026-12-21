@@ -1,11 +1,9 @@
-import { execFile, type ExecFileException } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { GhostwrightError, type Recording } from 'ghostwright';
+import { GhostwrightError, type Recording, type RecordingRenderer } from 'ghostwright';
 import { presentationFrames } from 'ghostwright/viewer';
 import { png } from './png.ts';
-
-const run = promisify(execFile);
 
 class RenderError extends GhostwrightError {
 	constructor(message: string, cause?: unknown) {
@@ -16,11 +14,48 @@ class RenderError extends GhostwrightError {
 export interface RenderOptions {
 	/** Composite the terminal's pointer shape at the last recorded mouse position. */
 	pointer?: boolean;
+	/** Rasterize text, padding and the pointer at this density. */
+	pixelRatio?: 1 | 2;
+}
+
+// A 2× replay can exceed the old 128 MiB raw buffer in just a few draws.
+// Encode each frame as it arrives. Pipe reads can split both headers and pixels.
+async function readFrames(output: AsyncIterable<Buffer>): Promise<Buffer[]> {
+	const frames: Buffer[] = [];
+	const header = Buffer.alloc(8);
+	let target = header;
+	let offset = 0;
+	let bytes = 0;
+	for await (const chunk of output) {
+		let start = 0;
+		while (start < chunk.length) {
+			const n = chunk.copy(target, offset, start);
+			offset += n;
+			start += n;
+			if (offset !== target.length) continue;
+			offset = 0;
+			const width = header.readUInt32LE(0);
+			const height = header.readUInt32LE(4);
+			if (target === header) {
+				if (!width || !height || width * height > 16 * 1024 * 1024)
+					throw new RenderError('Invalid Ghostty frame dimensions');
+				target = Buffer.allocUnsafe(width * height * 4);
+			} else {
+				const image = png(target, { width, height });
+				bytes += image.length;
+				if (bytes > 128 * 1024 * 1024) throw new RenderError('Rendered PNGs exceed 128 MiB');
+				frames.push(image);
+				target = header;
+			}
+		}
+	}
+	if (target !== header || offset) throw new RenderError('Incomplete Ghostty frame');
+	return frames;
 }
 
 async function render(
 	recording: Recording,
-	{ all, pointer }: RenderOptions & { all: boolean },
+	{ all, pointer, pixelRatio = 1 }: RenderOptions & { all: boolean },
 ): Promise<Buffer[]> {
 	const binary =
 		process.env.GHOSTWRIGHT_RENDERER ??
@@ -28,47 +63,42 @@ async function render(
 	const input = JSON.stringify(recording);
 	if (Buffer.byteLength(input) > 8 * 1024 * 1024)
 		throw new RenderError('Native replay exceeds 8 MiB');
+	if (pixelRatio !== 1 && pixelRatio !== 2) throw new RenderError('Expected pixelRatio 1 or 2');
 	const args = all ? ['--frames'] : [];
 	if (pointer) args.push('--pointer');
-	const task = run(binary, args, {
-		encoding: 'buffer',
+	if (pixelRatio === 2) args.push('--scale=2');
+	const task = spawn(binary, args, {
 		timeout: 30_000,
-		maxBuffer: 128 * 1024 * 1024,
 		env: { ...process.env, GALLIUM_DRIVER: 'llvmpipe', LP_NUM_THREADS: '1' },
 	});
-	// An early exit (including a missing binary) is reported by execFile.
-	task.child.stdin!.on('error', () => {}).end(input);
-	const { stdout } = await task.catch((cause: ExecFileException) => {
-		if (cause.code === 'ENOENT' || cause.code === 'EACCES')
-			throw new RenderError(
-				`Cannot execute Ghostty renderer at ${binary} (${cause.code}). Run \`pnpm --filter @ghostwright/ghostty build:native\` or set GHOSTWRIGHT_RENDERER to an executable renderer.`,
-				cause,
-			);
-		const status =
-			cause.killed && cause.signal === 'SIGTERM' && cause.code == null
-				? 'exceeded the 30 second timeout'
-				: `failed (${cause.signal ?? cause.code})`;
-		const detail = cause.stderr?.toString().trim();
+	let detail = '';
+	task.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+		detail = (detail + chunk).slice(-4096);
+	});
+	// An early exit (including a missing binary) is reported by the child.
+	task.stdin.on('error', () => {}).end(input);
+	try {
+		const [[code, signal], frames] = await Promise.all([
+			once(task, 'close'),
+			readFrames(task.stdout),
+		]);
+		if (code !== 0) {
+			const status =
+				task.killed && signal === 'SIGTERM'
+					? 'exceeded the 30 second timeout'
+					: `failed (${signal ?? code})`;
+			throw new RenderError(`Ghostty renderer at ${binary} ${status}. ${detail.trim()}`);
+		}
+		return frames;
+	} catch (cause) {
+		task.kill();
+		if (cause instanceof RenderError) throw cause;
+		const code = (cause as NodeJS.ErrnoException).code;
 		throw new RenderError(
-			`Ghostty renderer at ${binary} ${status}.${detail ? ` ${detail}` : ''}`,
+			`Cannot execute Ghostty renderer at ${binary} (${code}). Run \`pnpm --filter @ghostwright/ghostty build:native\` or set GHOSTWRIGHT_RENDERER to an executable renderer.`,
 			cause,
 		);
-	});
-	const frames: Buffer[] = [];
-	let offset = 0;
-	while (offset < stdout.length) {
-		if (offset + 8 > stdout.length) throw new RenderError('Missing Ghostty frame header');
-		const width = stdout.readUInt32LE(offset);
-		const height = stdout.readUInt32LE(offset + 4);
-		offset += 8;
-		const end = offset + width * height * 4;
-		if (!width || !height || end > stdout.length) throw new RenderError('Incomplete Ghostty frame');
-		frames.push(png(stdout.subarray(offset, end), { width, height }));
-		offset = end;
 	}
-	if (frames.length !== (all ? recording.events.length : 1))
-		throw new RenderError('Unexpected Ghostty frame count');
-	return frames;
 }
 
 /** Render the last state in a trusted Ghostwright recording as a PNG. */
@@ -76,7 +106,9 @@ export async function screenshot(
 	recording: Recording,
 	options: RenderOptions = {},
 ): Promise<Buffer> {
-	return (await render(recording, { ...options, all: false }))[0]!;
+	const frames = await render(recording, { ...options, all: false });
+	if (frames.length !== 1) throw new RenderError('Expected one Ghostty screenshot');
+	return frames[0]!;
 }
 
 /** Capture marked draws on their simulation clock, or each event on the capture clock. */
@@ -85,18 +117,22 @@ export async function renderFrames(
 	options: RenderOptions = {},
 ): Promise<readonly { timestamp: number; png: Buffer }[]> {
 	const timeline = presentationFrames(recording);
-	// The native reader emits a PNG after each event. A leading empty write
-	// lets it capture a marked blank screen before the first real event.
-	const blank = timeline[0]?.eventCount === 0;
-	const input = blank
-		? {
-				...recording,
-				events: [{ kind: 'output' as const, base64: '', timestamp: 0 }, ...recording.events],
-			}
-		: recording;
-	const frames = await render(input, { ...options, all: true });
-	return timeline.map(({ timestamp, eventCount }) => ({
-		timestamp,
-		png: frames[blank ? eventCount : eventCount - 1]!,
-	}));
+	const frames = await render(recording, { ...options, all: true });
+	// Unchanged draws share pixels but still have independent presentation times.
+	let index = -1;
+	const draws = timeline.map(({ timestamp, eventCount }, i) => {
+		if (timeline[i - 1]?.eventCount !== eventCount) index++;
+		return { timestamp, png: frames[index]! };
+	});
+	if (index + 1 !== frames.length)
+		throw new RenderError('Unexpected Ghostty frame count. Rebuild the native renderer.');
+	return draws;
 }
+
+/** A lazy viewer renderer. Screenshot baselines keep their original 1× density. */
+export const ghostty = ({ pointer, pixelRatio = 2 }: RenderOptions = {}): RecordingRenderer => {
+	return async (recording) => {
+		const frames = await renderFrames(recording, { pointer, pixelRatio });
+		return { images: frames.map((frame) => frame.png), pixelRatio };
+	};
+};

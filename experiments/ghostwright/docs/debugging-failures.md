@@ -4,7 +4,7 @@ Ghostwright failures are designed for coding agents to diagnose from the thrown 
 
 ## Default behavior
 
-PTY sessions default to `retain-on-failure`. Use the [Vitest fixture](test-runners.md) or the callback form so Ghostwright sees test failures before cleanup.
+PTY sessions default to `retain-on-failure` for traces. When using [automatic display artifacts](scoped-execution.md#keep-a-replay-open-while-iterating), enable `trace` explicitly to save PTY input and output too. Use the [Vitest fixture](test-runners.md) or the callback form so Ghostwright sees test failures before cleanup.
 
 ```ts
 await withTerminal(

@@ -8,12 +8,13 @@ export async function recordFailure(session: TerminalSession, error: unknown): P
 			session.screen.current(),
 			session.process.status(),
 		);
-		if (path && error instanceof Error) {
+		if (path && error instanceof Error && Object.isExtensible(error)) {
 			Object.assign(error, { tracePath: path });
 			error.message += `\ntrace artifact: ${path}`;
 		}
 	} catch (traceError) {
-		if (error instanceof Error) Object.assign(error, { suppressed: [traceError] });
+		if (error instanceof Error && Object.isExtensible(error))
+			Object.assign(error, { suppressed: [traceError] });
 	}
 }
 
@@ -24,5 +25,7 @@ export async function recordSuccess(session: TerminalSession): Promise<void> {
 			'Terminal scope completed',
 			session.screen.current(),
 			session.process.status(),
+			false,
 		);
+	else if (session.trace.policy === 'retain-on-failure') await session.trace.artifacts?.clear();
 }

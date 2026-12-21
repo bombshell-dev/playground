@@ -1,3 +1,4 @@
+import type { RecordingRenderer } from './tracing/recording.ts';
 import type { KeyboardMiddleware } from './operations.ts';
 import type { pointerShapes } from './terminal/pointer.ts';
 import type { BackendIdentity, CreateBackend } from './backend.ts';
@@ -24,6 +25,15 @@ export interface GraphicsOptions {
 	storageLimitBytes?: number;
 }
 export type TracePolicy = 'off' | 'retain-on-failure' | 'on';
+/** Automatic display evidence for top-level captures. Omit to keep captures in memory. */
+export interface ArtifactOptions {
+	/** Defaults to .ghostwright. Each terminal name owns a separate directory. */
+	directory?: string;
+	/** Save every capture or only failures (the default). */
+	retention?: TracePolicy;
+	/** Number of retained runs, including the newest. Last failure is pinned separately. */
+	history?: 'latest' | number | 'all';
+}
 export interface TraceOptions {
 	policy?: TracePolicy;
 	directory?: string;
@@ -82,6 +92,10 @@ export interface TerminalExtensionDefinition<T = unknown> {
 }
 
 export interface TerminalLaunchOptions {
+	/** Optional default for rendering captured clips. Queries always use the terminal backend. */
+	renderer?: RecordingRenderer;
+	/** Group generated replays and diagnostics by terminal name. */
+	artifacts?: ArtifactOptions;
 	/** Keyboard operation middleware, outermost first. */
 	readonly keyboardMiddleware?: readonly KeyboardMiddleware[];
 	/** Fresh scoped emulator; defaults to createGhosttyBackend. */
@@ -108,6 +122,9 @@ export type TerminalOptions = Pick<
 	TerminalLaunchOptions,
 	| 'viewport'
 	| 'backend'
+	| 'renderer'
+	| 'artifacts'
+	| 'name'
 	| 'assertionTimeoutMs'
 	| 'history'
 	| 'graphics'
