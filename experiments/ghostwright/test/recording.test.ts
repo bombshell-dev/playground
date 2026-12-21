@@ -310,3 +310,41 @@ test('a live screen follows only its own recording until disposal', async () => 
 	expect(() => recordingFor(first.screen)).toThrow('live screen');
 	expect(recorder.snapshot().events).toHaveLength(2);
 });
+
+test('draw marks preserve empty and batched draws independently of the event clock', async () => {
+	const recorder = createRecorder();
+	expect(() => recorder.markFrame(0)).toThrow('Attach');
+	await using terminal = await createTerminal({ extensions: [recorder] });
+	recorder.markFrame(0);
+	terminal.appIO.output.write('a');
+	terminal.appIO.output.write('b');
+	recorder.markFrame(0);
+	const before = recordingFor(terminal.screen);
+	recorder.markFrame(15.625);
+	const saved = parseRecording(JSON.stringify(recorder.snapshot()));
+	expect(before.frames).toHaveLength(2);
+	expect(saved.frames).toEqual([
+		{ eventCount: 0, timestamp: 0 },
+		{ eventCount: 2, timestamp: 0 },
+		{ eventCount: 2, timestamp: 15.625 },
+	]);
+	expect(Object.isFrozen(saved.frames)).toBe(true);
+	expect(Object.isFrozen(saved.frames![0])).toBe(true);
+	expect(saved.events).toEqual(before.events);
+	expect((await collect(saved)).map(({ screen }) => screen.lines[0]!.text.trim())).toEqual([
+		'a',
+		'ab',
+	]);
+	expect(() => recorder.markFrame(15)).toThrow('Invalid');
+	for (const frame of [
+		null,
+		{},
+		{ timestamp: 20, eventCount: 3 },
+		{ timestamp: 21, eventCount: 1 },
+		{ timestamp: -1, eventCount: 2 },
+	]) {
+		expect(() =>
+			parseRecording(JSON.stringify({ ...saved, frames: [...saved.frames!, frame] })),
+		).toThrow(AssetIntegrityError);
+	}
+});

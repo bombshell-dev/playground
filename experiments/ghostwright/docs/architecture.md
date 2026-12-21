@@ -194,8 +194,19 @@ settlement alone. The optional native renderer draws the overlay on its
 exported pixels. The host can apply its own overrides, such as a hand over
 a URL, which are outside the recorded application state.
 
+An optional `frames` array in version 1 records the application clock
+independently of capture latency. Each `markFrame(timestamp)` stores a
+nondecreasing elapsed time in milliseconds and the number of display events
+consumed at that draw. Event count zero selects the initial blank screen.
+Multiple marks may refer to the same event count. Multiple writes can form
+one draw. Mark every draw you want to present, including the last one.
+Unmarked trailing events remain in the raw recording. `replayRecording`
+always replays the events. `presentationFrames` from `ghostwright/viewer`
+selects marked draws when available and otherwise selects each event.
+The HTML viewer bounds the serialized screen and image data to 32 MiB.
+
 A recorder belongs to one session. Snapshots are detached, immutable prefixes.
-The recorder retains up to 4 MiB of output and 10,000 events. Beyond that,
+The recorder retains up to 4 MiB of output, 10,000 events and 10,000 marks. Beyond that,
 `snapshot()` fails explicitly and the live terminal continues running. A trace
 can be projected into the same format after OSC filtering. Only extensions with
 an OSC decoder need to be supplied to trace replay. Raw traces can still

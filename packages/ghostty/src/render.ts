@@ -3,21 +3,26 @@ import { execFile } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { parseRecording } from 'ghostwright';
+import { renderRecordingHtml } from 'ghostwright/viewer';
 import { renderFrames, screenshot } from './index.ts';
 
 const [input, output, flag, ...extra] = process.argv.slice(2);
 assert(
 	input &&
 		output &&
-		/\.(png|gif)$/.test(output) &&
+		/\.(png|gif|html)$/.test(output) &&
 		!extra.length &&
 		(flag === undefined || flag === '--pointer' || flag === '--no-pointer'),
-	'Usage: render <recording.json> <output.png|output.gif> [--pointer|--no-pointer]',
+	'Usage: render <recording.json> <output.png|output.gif|output.html> [--pointer|--no-pointer]',
 );
 const pointer = flag ? flag === '--pointer' : output.endsWith('.gif');
 const recording = parseRecording(await readFile(input, 'utf8'));
 if (output.endsWith('.png')) {
 	await writeFile(output, await screenshot(recording, { pointer }), { mode: 0o600 });
+} else if (output.endsWith('.html')) {
+	const frames = await renderFrames(recording, { pointer });
+	const html = await renderRecordingHtml(recording, { images: frames.map(({ png }) => png) });
+	await writeFile(output, html, { mode: 0o600 });
 } else {
 	const frames = await renderFrames(recording, { pointer });
 	assert(frames.length, 'A GIF needs at least one event');
@@ -29,6 +34,7 @@ if (output.endsWith('.png')) {
 	// At review speed, holding the old shape over the new target for half a
 	// second is misleading. Present a prompt response with the move or release.
 	const images = frames.map(({ png }, i) => {
+		if (recording.frames?.length) return png;
 		const action = recording.events[i]!;
 		const next = recording.events[i + 1];
 		if (

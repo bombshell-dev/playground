@@ -47,6 +47,7 @@ pnpm --filter @ghostwright/ghostty build:native
 export FONTCONFIG_FILE="$PWD/packages/ghostty/native/test-fontconfig.xml"
 pnpm --no-bail --filter @ghostwright/ghostty --filter @ghostwright/tty test:ghostty
 dir="$PWD/packages/tty/.ghostwright/ghostty"
+pnpm --filter @ghostwright/ghostty render "$dir/link.json" "$dir/link.html" --pointer
 pnpm --filter @ghostwright/ghostty render "$dir/link.json" "$dir/link.gif"
 pnpm --filter @ghostwright/ghostty render "$dir/link.json" "$dir/final.png"
 pnpm --filter @ghostwright/ghostty render "$dir/cursors.json" "$dir/cursors.gif"
@@ -185,7 +186,14 @@ cursor is captured in its hidden blink phase when blinking is enabled.
 Ghostty draws the terminal surface. Desktop URL banners are separate UI.
 Use the [Kitty test](../tty/test/kitty.test.ts) to exercise those previews.
 
-PNG frames keep their original timestamps. GIFs require a fixed frame size
+For a frame-by-frame review, export HTML. Open the file offline to play
+at the recorded speed, step through equal timestamps or switch between native
+PNGs and the cell inspector. Use `--pointer` to include the mouse icon.
+When the app calls `recorder.markFrame(ms)`, `renderFrames` and HTML use
+those draw times, including repeated frames with no output. Otherwise each
+event supplies a frame and timestamp.
+
+GIF export remains a slow review mode. GIFs require a fixed frame size
 and give each event half a second. With the pointer enabled, a move or
 release and the next output share the resulting picture if they arrive
 within 1/30 of a second. This keeps the previous shape from lingering over

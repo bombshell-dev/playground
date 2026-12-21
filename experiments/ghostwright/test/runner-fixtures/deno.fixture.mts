@@ -1,6 +1,7 @@
 import { expect as base } from 'jsr:@std/expect@1.0.17';
-import { createTerminal, regionLocator } from 'ghostwright';
+import { createRecorder, createTerminal, regionLocator } from 'ghostwright';
 import { withTerminalMatchers } from 'ghostwright/deno';
+import { renderRecordingHtml } from 'ghostwright/viewer';
 
 const expect = withTerminalMatchers(base);
 
@@ -20,4 +21,14 @@ Deno.test('Deno matchers use terminal cells and preserve ordinary assertions', a
 	expect(() => expect(cell).toHaveTextStyle('▎', { background: '#121216' })).toThrow(
 		/#121216[\s\S]*row 1, column 3[\s\S]*#ff0000[\s\S]*#0000ff/,
 	);
+});
+
+Deno.test('the installed package includes the offline viewer', async () => {
+	const recorder = createRecorder();
+	await using terminal = await createTerminal({ extensions: [recorder] });
+	terminal.appIO.output.write('Recorded');
+	recorder.markFrame(0);
+	recorder.markFrame(125);
+	const html = await renderRecordingHtml(recorder.snapshot());
+	expect(html).toContain('"eventCount":1,"timestamp":125');
 });
