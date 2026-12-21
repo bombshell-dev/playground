@@ -1,3 +1,6 @@
+import type { IOEvent } from './io.ts';
+import type { TerminalSession } from '../terminal/session.ts';
+import type { Operation } from 'effection';
 import { AssetIntegrityError, GhostwrightError, InvalidOptionsError } from '../errors.ts';
 import { normalizeViewport } from '../profile.ts';
 import { openBackend } from '../terminal/backend-scope.ts';
@@ -46,7 +49,7 @@ export interface Recorder extends TerminalExtensionDefinition {
 }
 
 const maxBytes = 4 * 1024 * 1024;
-const maxEvents = 10_000;
+export const maxEvents = 10_000;
 
 /** Shared by live capture and projection from a diagnostic trace. */
 export class RecordingLog {
@@ -56,6 +59,10 @@ export class RecordingLog {
 	readonly #frames: FrameMark[] = [];
 	#bytes = 0;
 	#overflow = false;
+	readonly startedAt = performance.now();
+	get eventCount(): number {
+		return this.#events.length;
+	}
 	constructor(viewport: Viewport, backend?: BackendIdentity) {
 		if (backend !== undefined) {
 			if (
@@ -136,12 +143,136 @@ const liveRecordings = new WeakMap<ScreenSnapshot, RecordingLog>();
 
 /** Freeze the display history of a live screen with an attached recorder. */
 export function recordingFor(screen: ScreenReader): Recording {
+	return liveLog(screen).snapshot();
+}
+
+function liveLog(screen: ScreenReader): RecordingLog {
 	const log = liveRecordings.get(screen.current());
 	if (!log)
 		throw new InvalidOptionsError(
 			'Pass a live screen with createRecorder() in its terminal extensions',
 		);
-	return log.snapshot();
+	return log;
+}
+
+export interface CaptureEvidence {
+	readonly recording: Recording;
+	readonly io: readonly IOEvent[];
+}
+
+const failedClips = new WeakMap<object, { evidence: CaptureEvidence; start: number }>();
+
+/** Recover scoped display and I/O evidence without modifying the thrown error. */
+export function failedCapture(error: unknown): CaptureEvidence | undefined {
+	return error instanceof Object ? failedClips.get(error)?.evidence : undefined;
+}
+
+/** Recover the innermost failed clip without changing or serializing the thrown error. */
+export function failedRecording(error: unknown): Recording | undefined {
+	return failedCapture(error)?.recording;
+}
+
+interface Clip {
+	frame<T>(timestamp: number, draw: () => Operation<T>): Operation<T>;
+	finish(): CaptureEvidence;
+	fail(error: unknown): void;
+}
+
+/** Keep earlier events for replay, but present just this scope's draws. */
+export function beginClip(
+	session: TerminalSession,
+	{ signal, input = 'metadata' }: { signal: AbortSignal; input?: 'metadata' | 'bytes' },
+): Clip {
+	if (input !== 'metadata' && input !== 'bytes')
+		throw new InvalidOptionsError('input must be metadata or bytes');
+	const attached = liveRecordings.get(session.screen.current());
+	if (!attached) session.display.check();
+	const log = attached ?? session.display;
+	const start = log.eventCount;
+	const startedAt = performance.now();
+	const origin = startedAt - log.startedAt;
+	const finishIO = session.inputs.capture({
+		log,
+		signal,
+		origin: startedAt,
+		input,
+		maxBytes,
+		maxEvents,
+	});
+	const frames: FrameMark[] = [];
+	let completed: CaptureEvidence | undefined;
+	let drawing = false;
+	let pending: number | undefined;
+	return {
+		*frame(timestamp, draw) {
+			signal.throwIfAborted();
+			if (drawing) throw new InvalidOptionsError('Finish the previous frame first');
+			if (!Number.isFinite(timestamp) || timestamp < (frames.at(-1)?.timestamp ?? 0))
+				throw new InvalidOptionsError('Invalid recording frame time');
+			if (frames.length >= maxEvents)
+				throw new GhostwrightError({ code: 'GW_RECORDING_LIMIT', message: 'Too many frames' });
+			drawing = true;
+			pending = timestamp;
+			try {
+				const value = yield* draw();
+				signal.throwIfAborted();
+				frames.push(Object.freeze({ timestamp, eventCount: log.eventCount }));
+				pending = undefined;
+				return value;
+			} finally {
+				drawing = false;
+			}
+		},
+		fail(error) {
+			if (!(error instanceof Object)) return;
+			// Keep an inner capture when the same exception bubbles through its parent.
+			const previous = failedClips.get(error);
+			if (
+				previous &&
+				previous.start >= startedAt &&
+				session.trace.failedClips.get(error) === previous.evidence.recording
+			)
+				return;
+			failedClips.delete(error);
+			session.trace.failedClips.delete(error);
+			try {
+				const last = frames.at(-1);
+				if (!completed && (pending !== undefined || (last && last.eventCount !== log.eventCount))) {
+					if (frames.length >= maxEvents) return;
+					frames.push(
+						Object.freeze({ timestamp: pending ?? last!.timestamp, eventCount: log.eventCount }),
+					);
+				}
+				const evidence = this.finish();
+				failedClips.set(error, { evidence, start: startedAt });
+				session.trace.failedClips.set(error, evidence.recording);
+			} catch {
+				// Evicted or oversized evidence must never replace the application error.
+			}
+		},
+		finish(): CaptureEvidence {
+			if (completed) return completed;
+			const snapshot = log.snapshot();
+			if (drawing) throw new InvalidOptionsError('Await the last frame before leaving capture');
+			if (!frames.length) {
+				for (let i = start; i < snapshot.events.length; i++)
+					frames.push(
+						Object.freeze({
+							eventCount: i + 1,
+							timestamp: Math.max(0, snapshot.events[i]!.timestamp - origin),
+						}),
+					);
+				if (!frames.length) frames.push(Object.freeze({ eventCount: start, timestamp: 0 }));
+			}
+			if (frames.at(-1)!.eventCount !== snapshot.events.length)
+				throw new InvalidOptionsError(
+					'Output after the last frame. Include it in a frame before leaving capture',
+				);
+			const recording = Object.freeze({ ...snapshot, frames: Object.freeze(frames) });
+			completed = Object.freeze({ recording, io: finishIO(recording) });
+			return completed;
+		},
+	};
 }
 
 /** Attach once as a terminal extension. Input and private OSC descriptions stay out of the recording. */
@@ -172,7 +303,7 @@ export function createRecorder(): Recorder {
 				liveRecordings.set(frame, history);
 			});
 			log = history;
-			const start = performance.now();
+			const start = history.startedAt;
 			const now = (): number => performance.now() - start;
 			onOutput((bytes) => history.output(bytes, now()));
 			onAction((action) => {

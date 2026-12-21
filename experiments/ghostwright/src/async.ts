@@ -1,7 +1,7 @@
 import { createScope, suspend, useAbortSignal, useScope, type Scope } from 'effection';
 import { TerminalSession } from './terminal/session.ts';
 import type { TerminalLaunchOptions, TerminalOptions } from './types.ts';
-import { AsyncExecution, type Capture, type CaptureOptions, useSession } from './execution.ts';
+import { AsyncExecution, asyncCapture, type AsyncCapture, useSession } from './execution.ts';
 import { recordFailure, recordSuccess } from './tracing/outcome.ts';
 import { SessionClosedError } from './errors.ts';
 import type { AppIO } from './terminal/in-process.ts';
@@ -21,10 +21,7 @@ export interface InProcessExecution extends Pick<
 	| 'graphics'
 	| 'signal'
 > {
-	capture(
-		options: CaptureOptions,
-		body: (child: InProcessExecution) => Promise<unknown>,
-	): Promise<Capture>;
+	capture: AsyncCapture<InProcessExecution>;
 }
 
 export interface InProcessTerminal extends InProcessExecution, AsyncDisposable {
@@ -46,7 +43,7 @@ function localExecution(execution: AsyncExecution): InProcessExecution {
 		history: execution.history,
 		graphics: execution.graphics,
 		signal: execution.signal,
-		capture: (options, body) => execution.capture(options, (child) => body(localExecution(child))),
+		capture: asyncCapture(execution, localExecution),
 	};
 }
 

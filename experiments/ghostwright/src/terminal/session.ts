@@ -27,6 +27,8 @@ import { FrameKind } from '../pty/protocol.ts';
 import { initialScreen, screenRevision } from './revision.ts';
 import { InProcessConnection } from './in-process.ts';
 import { SidecarClient } from '../pty/client.ts';
+import { InputStream } from '../tracing/io.ts';
+import { DisplayHistory } from '../tracing/display-history.ts';
 import { SessionTrace } from '../tracing/trace.ts';
 import { isPointerInteraction } from './pointer.ts';
 import { parseKey } from '../keys.ts';
@@ -68,6 +70,9 @@ interface WriteOptions extends TraceableInputOptions {
 	submit?: <T>(operation: () => Promise<T>) => Promise<T>;
 	signal?: AbortSignal;
 	interaction?: TerminalInteraction;
+	press?: KeyPress;
+	focus?: 'in' | 'out';
+	button?: MouseOptions['button'];
 }
 
 type ControlCommand =
@@ -103,6 +108,9 @@ export class TerminalSession {
 	// This is a session-owned generation because the Ghostty ABI does not expose one.
 	#terminalHistoryGeneration = 0;
 	#raw: Uint8Array[] = [];
+	#rawBytes = 0;
+	display!: DisplayHistory;
+	readonly inputs = new InputStream();
 	#listeners = new Set<() => void>();
 	#outputPump: Promise<void> = Promise.resolve();
 	#commands: Promise<unknown> = Promise.resolve();
@@ -146,6 +154,11 @@ export class TerminalSession {
 			{ create: options.backend, parent },
 		);
 		this.#engine = this.#backendScope.backend;
+		this.display = new DisplayHistory({
+			viewport: this.#viewport,
+			backend: this.#engine.identity,
+			extensions: options.extensions ?? [],
+		});
 		this.history = createHistoryReader(this.#engine, {
 			drain: () => this.#outputPump,
 			generation: () => this.#terminalHistoryGeneration,
@@ -167,6 +180,7 @@ export class TerminalSession {
 				options.extensions ?? [],
 				() => this.#snapshot,
 				(bytes) => {
+					this.display.eventCount++;
 					this.#extensions.output(bytes);
 					const update = this.#engine.write(bytes);
 					this.#terminalHistoryGeneration++;
@@ -378,9 +392,15 @@ export class TerminalSession {
 	#output(bytes: Uint8Array, sourceFrameSequence: number): void {
 		if (this.#closed) return;
 		this.#trace.output(bytes, sourceFrameSequence);
-		this.#raw.push(bytes.slice());
+		const raw = new Uint8Array(bytes);
+		this.#raw.push(raw);
+		this.#rawBytes += raw.length;
+		this.display.append({ kind: 'output', bytes: raw });
 		const max = this.options.history?.maxRawBytes ?? 4 * 1024 * 1024;
-		while (this.#raw.reduce((n, b) => n + b.length, 0) > max) this.#raw.shift();
+		while (this.#rawBytes > max) {
+			this.#rawBytes -= this.#raw.shift()!.length;
+			this.display.evict();
+		}
 		this.#sourceFrameSequence = sourceFrameSequence;
 		this.#outputStream.push(bytes);
 	}
@@ -393,7 +413,10 @@ export class TerminalSession {
 			if (effect.type === 'write-pty') {
 				this.#trace.input(effect.data, 0, false);
 				// Parsing output must not wait for a child that has stopped reading replies.
-				void this.#command(() => this.#host.write(effect.data)).catch((error) => {
+				void this.#command(() => {
+					this.inputs.dispatch({ reply: effect.data });
+					return this.#host.write(effect.data);
+				}).catch((error) => {
 					if (this.#closePromise) return;
 					this.#fatalError = error;
 					this.#status = { ...this.#status, state: 'failed' };
@@ -480,6 +503,8 @@ export class TerminalSession {
 		const ack = await this.#command(() => {
 			signal?.throwIfAborted();
 			if (command.kind === FrameKind.RESIZE) {
+				this.inputs.dispatch({ sequence, viewport: command.value });
+				this.display.append({ kind: 'resize', viewport: command.value });
 				this.#extensions.action({ kind: 'resize', ...command.value });
 				// Resize our terminal before notifying the child. Its repaint can
 				// arrive before the PTY acknowledgement reaches the caller.
@@ -523,8 +548,10 @@ export class TerminalSession {
 		};
 	}
 	#dispatch(interaction: TerminalInteraction): void {
-		if (isPointerInteraction(interaction))
+		if (isPointerInteraction(interaction)) {
+			this.display.append(interaction);
 			this.#trace.add(interaction.kind, { pointer: interaction });
+		}
 		this.#extensions.action(interaction);
 	}
 	async #write(data: Uint8Array, options: WriteOptions): Promise<ActionReceipt> {
@@ -535,11 +562,24 @@ export class TerminalSession {
 			sequence = ++this.#action;
 		let total = 0;
 		this.#trace.input(data, sequence, options.trace === 'redact');
-		// Pointer actions still happen with mouse reporting disabled.
-		if (!data.length && interaction && isPointerInteraction(interaction)) {
+		const dispatch = (chunk: Uint8Array, offset: number): void => {
+			this.inputs.dispatch({
+				sequence,
+				offset,
+				data: chunk,
+				interaction,
+				press: options.press,
+				focus: options.focus,
+				button: options.button,
+				redacted: options.trace === 'redact',
+			});
+		};
+		// A gesture or focus change may have no wire representation in the active mode.
+		if (!data.length) {
 			await submit(async () => {
 				signal?.throwIfAborted();
-				this.#dispatch(interaction);
+				dispatch(data, 0);
+				if (interaction && isPointerInteraction(interaction)) this.#dispatch(interaction);
 			});
 		}
 		for (let offset = 0; offset < data.length; offset += 65_536) {
@@ -550,6 +590,7 @@ export class TerminalSession {
 						throw new WriteInterruptedError(0, 'Input cancelled before the next chunk', {
 							cause: signal.reason,
 						});
+					dispatch(chunk, offset);
 					if (offset === 0) this.#dispatch(this.#describeInput(data, options));
 					return this.#host.write(chunk, signal);
 				});
@@ -577,7 +618,9 @@ export class TerminalSession {
 		return {
 			press: async (key: KeyName | KeyPress) => {
 				signal?.throwIfAborted();
-				return this.#write(this.#engine.encodeKey(parseKey(key)), {
+				const press = { ...parseKey(key) };
+				return this.#write(this.#engine.encodeKey(press), {
+					press,
 					signal,
 					interaction: { kind: 'press', key },
 				});
@@ -594,7 +637,8 @@ export class TerminalSession {
 					trace: options?.trace,
 					interaction: { kind: 'paste', text },
 				}),
-			focus: async (state) => this.#write(this.#engine.encodeFocus(state), { signal }),
+			focus: async (state) =>
+				this.#write(this.#engine.encodeFocus(state), { signal, focus: state }),
 			write: async (data) => this.#write(data, { signal }),
 		};
 	}
@@ -631,6 +675,7 @@ export class TerminalSession {
 		const receipt = await this.#write(bytes, {
 			signal,
 			submit: (operation) => operation(),
+			button: action === 'move' ? undefined : (o.button ?? 'left'),
 			interaction: Object.freeze({
 				kind: action,
 				column: p.column,

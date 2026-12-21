@@ -74,7 +74,7 @@ export async function renderRecordingHtml(
 	const data = JSON.stringify({
 		title: options.title ?? 'Terminal recording',
 		failure: options.failure,
-		clock: recording.frames?.length ? 'Simulation' : 'Capture',
+		clock: recording.frames?.length ? 'Playback' : 'Capture',
 		frames,
 		states,
 	});

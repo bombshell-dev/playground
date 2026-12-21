@@ -1,3 +1,4 @@
+export { animate, type AnimationOptions, type AnimationFrame } from './animation.ts';
 export {
 	createTerminal,
 	type InProcessTerminal,
@@ -7,10 +8,14 @@ export {
 	type Terminal,
 	withTerminal,
 } from './async.ts';
+export type { IOEvent } from './tracing/io.ts';
 export type { EffectionTerminal } from './effection/index.ts';
 export { replayTrace, type ReplayResult, type ReplayOptions } from './tracing/replay.ts';
 export {
 	createRecorder,
+	failedRecording,
+	failedCapture,
+	type CaptureEvidence,
 	recordingFor,
 	parseRecording,
 	replayRecording,
@@ -43,7 +48,7 @@ export {
 export { textLocator, type ScreenQueries, type TextQueryOptions } from './queries.ts';
 export type { WaitFor, WaitForOptions } from './wait-for.ts';
 export type { LocatedMouse, MouseTarget, DragOffset, WheelDelta } from './mouse.ts';
-export type { AsyncExecution, Capture, CaptureOptions } from './execution.ts';
+export type { AsyncExecution, Capture, CaptureOptions, Frame } from './execution.ts';
 export { GhostwrightError } from './errors.ts';
 export { isValidKeyName, parseKey } from './keys.ts';
 export { styleMatches, cellsMatchStyle, describeColor } from './styles.ts';
@@ -57,6 +62,7 @@ export type {
 	KeyboardOperations,
 	OperationMiddleware,
 	TerminalProgram,
+	RecordingProgram,
 } from './operations.ts';
 export type {
 	BackendHistoryRow,

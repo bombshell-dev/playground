@@ -1,3 +1,4 @@
+import type { Recording } from './recording.ts';
 import { PROTOCOL_VERSION } from '../pty/protocol.ts';
 import type { BackendIdentity } from '../backend.ts';
 import { PACKAGE_VERSION, readManifest } from '../assets.ts';
@@ -20,6 +21,7 @@ export interface TraceEvent {
 /** Records terminal events and optionally persists trace artifacts on failure. */
 export class SessionTrace {
 	readonly backend: BackendIdentity;
+	readonly failedClips = new WeakMap<object, Recording>();
 	#events: TraceEvent[] = [];
 	#seq = 0;
 	readonly started = performance.now();
@@ -144,7 +146,11 @@ export class SessionTrace {
 					.map((line) => `${String(line.row).padStart(3)} |${line.text}|`)
 					.join('\n')}\n`;
 			const failure = `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n\nviewport: ${snapshot.viewport.columns}x${snapshot.viewport.rows}\ncursor: (${snapshot.cursor.column},${snapshot.cursor.row}) visible=${snapshot.cursor.visible}\nbuffer: ${snapshot.activeBuffer}\nprocess: ${JSON.stringify(status)}\nartifact path: ${dir}\n\n${screen}\n`;
+			const clip = error instanceof Object ? this.failedClips.get(error) : undefined;
 			await Promise.all([
+				...(clip
+					? [writeFile(`${dir}/recording.json`, JSON.stringify(clip), { mode: 0o600 })]
+					: []),
 				writeFile(`${dir}/metadata.json`, JSON.stringify(metadata, null, 2), { mode: 0o600 }),
 				writeFile(
 					`${dir}/trace.jsonl`,
