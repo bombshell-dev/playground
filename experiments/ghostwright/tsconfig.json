@@ -7,6 +7,7 @@
 		"types": ["node", "bun"],
 		"paths": {
 			"ghostwright": ["./src/index.ts"],
+			"ghostwright/deno": ["./src/deno.ts"],
 			"ghostwright/effection": ["./src/effection/index.ts"],
 			"ghostwright/errors": ["./src/errors.ts"],
 			"ghostwright/jest": ["./src/jest.ts"],

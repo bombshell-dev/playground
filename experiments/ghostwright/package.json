@@ -54,6 +54,10 @@
 			"types": "./dist/types/runner-matchers.d.ts",
 			"import": "./dist/runner-matchers.js"
 		},
+		"./deno": {
+			"types": "./dist/types/deno.d.ts",
+			"import": "./dist/deno.js"
+		},
 		"./vitest": {
 			"types": "./dist/types/vitest.d.ts",
 			"import": "./dist/vitest.js"
@@ -69,7 +73,7 @@
 	},
 	"scripts": {
 		"setup": "bun run build:artifacts && bun run verify:artifacts",
-		"build": "rm -rf dist && bun build src/index.ts src/errors.ts src/pty/protocol.ts src/effection/index.ts src/runner-matchers.ts src/vitest.ts src/jest.ts --outdir dist --target node --format esm --packages external --splitting --sourcemap=external && tsc -p tsconfig.build.json && bun scripts/fix-declarations.ts",
+		"build": "rm -rf dist && bun build src/index.ts src/errors.ts src/pty/protocol.ts src/effection/index.ts src/runner-matchers.ts src/deno.ts src/vitest.ts src/jest.ts --outdir dist --target node --format esm --packages external --splitting --sourcemap=external && tsc -p tsconfig.build.json && bun scripts/fix-declarations.ts",
 		"fetch:ghostty": "bun scripts/fetch-ghostty.ts",
 		"build:ghostty-vt": "bun scripts/build-ghostty-vt.ts",
 		"build:host:rust": "bun scripts/build-host-rust.ts",

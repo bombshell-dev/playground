@@ -2,9 +2,32 @@
 
 Ghostwright's core imports no test runner. Use ordinary assertions on `region.text()`, `region.bounds`, `region.cells()`, and `region.cursor()`, or register the terminal matchers.
 
+## Deno
+
+Pass your project's `@std/expect` to `withTerminalMatchers` once in a shared test module. It registers the region matchers on that copy of `expect` and returns it with TypeScript definitions. Ordinary assertions and `.not` still work.
+
+```ts
+import { expect as base } from 'jsr:@std/expect@1';
+import { createTerminal } from 'ghostwright';
+import { withTerminalMatchers } from 'ghostwright/deno';
+
+const expect = withTerminalMatchers(base);
+
+Deno.test('the status is green and bold', async () => {
+	await using terminal = await createTerminal();
+	terminal.appIO.output.write('\x1b[1;32mReady\x1b[0m');
+	const status = terminal.screen.getByText('Ready');
+	expect(status).toHaveStyle({ bold: true, foreground: 'palette:2' });
+});
+```
+
+With the preview installed in `node_modules`, run `deno test --allow-read --node-modules-dir=manual`. The adapter provides the region matchers below. For screen snapshots, pass `formatScreenSnapshot(screen)` from `ghostwright/matchers` to your snapshot assertion.
+
 ## Vitest and Jest
 
 Import `ghostwright/vitest` or `ghostwright/jest` once in your setup file or test module. The Vitest adapter uses the snapshot helpers in Vitest 4.1.3 or newer. For Jest, install `jest-snapshot` alongside `@jest/globals` at your Jest version. Both adapters register these matchers on the runner's own `expect`.
+
+## Region matchers
 
 | Matcher                        | Checks                                                |
 | ------------------------------ | ----------------------------------------------------- |
@@ -17,6 +40,8 @@ Import `ghostwright/vitest` or `ghostwright/jest` once in your setup file or tes
 | `toMatchRegion(matcher)`       | A custom inspection of the evidence                   |
 
 Matchers run once. Query inside `waitFor` to check for changes. Use `expect(screen.queryByText('Error')).toBeNull()` for absence. A query returning `null` also passes `.not.toBeVisible()`.
+
+When text matches but its style differs, the failure shows the first mismatched cell's zero-based row and column, foreground, background and requested attributes.
 
 ## Snapshot a terminal screen
 

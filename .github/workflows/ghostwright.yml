@@ -73,6 +73,7 @@ jobs:
             node 24.22.0
             pnpm 10.24.0
             bun 1.3.9
+            deno 2.8.3
             zig 0.17.0
       - run: pnpm install --frozen-lockfile
       - run: rustup target add x86_64-unknown-linux-musl
@@ -94,9 +95,9 @@ jobs:
       - name: Test streams, PTYs and runner integrations
         working-directory: experiments/ghostwright
         run: pnpm test
-      - name: Install and run the packaged example outside the workspace
+      - name: Test the packaged preview with Node and Deno outside the workspace
         working-directory: experiments/ghostwright
-        run: bash scripts/pack-preview.sh
+        run: bash scripts/pack-preview.sh --deno
       - name: Upload the installable Ghostwright preview
         id: preview
         if: needs.macos-hosts.result == 'success'

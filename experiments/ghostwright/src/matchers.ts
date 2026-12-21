@@ -1,6 +1,6 @@
 import { findText } from './terminal/text.ts';
-import { cellsMatchStyle } from './styles.ts';
-import type { Edge, RegionInspection } from './inspection.ts';
+import { cellsMatchStyle, formatColor, styleMatches } from './styles.ts';
+import { type Edge, RegionInspection } from './inspection.ts';
 import type { StyleQuery } from './types.ts';
 
 export interface MatchResult {
@@ -27,6 +27,25 @@ export const cursorInside =
 			actual: cursor,
 		};
 	};
+
+// Point at the first offending cell even when it falls beyond the runner's preview.
+function styleMismatch(region: RegionInspection, style: StyleQuery): MatchResult['actual'] {
+	const cells = region.cells();
+	const index = cells.findIndex((cell) => !cell.continuation && !styleMatches(cell.style, style));
+	const cell = cells[index];
+	const bounds = region.visibleBounds;
+	if (!cell || !bounds) return region.text();
+	const { foreground, background, ...attributes } = cell.style;
+	return {
+		row: bounds.row + Math.floor(index / bounds.width),
+		column: cell.column,
+		text: cell.style.invisible ? ' ' : cell.text,
+		...Object.fromEntries(Object.entries(attributes).filter(([key]) => key in style)),
+		foreground: formatColor(foreground),
+		background: formatColor(background),
+	};
+}
+
 export const edgeHasStyle =
 	(edge: Edge, style: StyleQuery): Matcher =>
 	(actual) => {
@@ -34,10 +53,11 @@ export const edgeHasStyle =
 			cells = region.cells();
 		const complete =
 			cells.length === region.bounds.width * region.bounds.height && cells.length > 0;
+		const pass = complete && cellsMatchStyle(cells, style);
 		return {
-			pass: complete && cellsMatchStyle(cells, style),
+			pass,
 			expected: `${edge} edge style ${JSON.stringify(style)}`,
-			actual: cells.map((cell) => cell.style),
+			actual: complete && !pass ? styleMismatch(region, style) : cells.map((cell) => cell.style),
 		};
 	};
 export const textHasStyle =
@@ -45,10 +65,12 @@ export const textHasStyle =
 	(actual) => {
 		const within = actual.visibleBounds;
 		const pass = !!within && !!text && findText(actual.screen, { text, style, within }).length > 0;
+		const match = !pass && within && text && findText(actual.screen, { text, within })[0];
+		const region = match && new RegionInspection(actual.screen, match);
 		return {
 			pass,
 			expected: `${JSON.stringify(text)} with style ${JSON.stringify(style)}`,
-			actual: actual.text(),
+			actual: region ? styleMismatch(region, style) : actual.text(),
 		};
 	};
 export const all =
@@ -80,10 +102,13 @@ export const builtInMatchers = defineMatchers({
 	}),
 	toHaveStyle: (actual: RegionInspection, style: StyleQuery): MatchResult => {
 		const cells = actual.cells();
+		const pass = cellsMatchStyle(cells, style);
 		return {
-			pass: cellsMatchStyle(cells, style),
+			pass,
 			expected: `cell style ${JSON.stringify(style)}`,
-			actual: cells.filter((cell) => !cell.continuation).map((cell) => cell.style),
+			actual: pass
+				? cells.filter((cell) => !cell.continuation).map((cell) => cell.style)
+				: styleMismatch(actual, style),
 		};
 	},
 	toContainText: (actual: RegionInspection, text: string) => textContains(text)(actual),

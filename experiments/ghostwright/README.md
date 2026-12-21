@@ -237,7 +237,7 @@ For a PTY, `withTerminal` and the [Vitest fixture](docs/test-runners.md) also sa
 
 ## Explore further
 
-- [Integrate Vitest, Jest, or Effection](docs/test-runners.md) and use your runner’s own assertions.
+- [Integrate Deno, Vitest, Jest, or Effection](docs/test-runners.md) and use your runner’s own assertions.
 - [Check styles, cursor position, and transient output](docs/choosing-assertions.md) across redraws.
 - [Capture a sequence](docs/scoped-execution.md) to check intermediate states during a redraw.
 - [Write a custom locator or matcher](docs/scoped-execution.md#matchers) and [extend keyboard or emulator behavior](docs/extensions.md).

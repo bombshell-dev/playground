@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { terminalMatchers } from '../src/runner-matchers.ts';
 import { DEFAULT_ASSERTION_TIMEOUT_MS } from '../src/types.ts';
 import { InvalidKeyError } from '../src/errors.ts';
-import { textLocator, withTerminal } from '../src/index.ts';
+import { createTerminal, regionLocator, textLocator, withTerminal } from '../src/index.ts';
 
 /** Emits red "ALERT", plain "READY", then parks the cursor on a known cell. */
 const coloured = {
@@ -31,6 +31,34 @@ test('style mismatch reports the rendered colour', async () => {
 		expect(result.message()).toContain('foreground');
 		expect(result.message()).toContain('default');
 	});
+});
+
+test('style failures locate the first wrong cell beyond the preview', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 10, rows: 3 } });
+	terminal.appIO.output.write('\x1b[2;3Habc界\x1b[4;32mZ');
+	const word = terminal.screen.getByText('abc界Z');
+	const style = { underline: 0 };
+	for (const result of [
+		terminalMatchers.toHaveStyle.call({}, word, style),
+		terminalMatchers.toHaveEdgeStyle.call({}, word, 'top', style),
+		terminalMatchers.toHaveTextStyle.call({}, word, '界Z', style),
+	]) {
+		expect(result.pass).toBe(false);
+		expect(result.message()).toContain('column: 7');
+		expect(result.message()).toContain('underline: 1');
+		expect(result.message()).toContain('palette:2');
+	}
+});
+
+test('style evidence masks invisible text and accepts a later matching occurrence', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 1 } });
+	terminal.appIO.output.write('Save\x1b[1mSave\x1b[8mX');
+	const row = terminal.screen.getBy(regionLocator({ column: 0, row: 0, width: 9, height: 1 }));
+	expect(terminalMatchers.toHaveTextStyle.call({}, row, 'Save', { bold: true }).pass).toBe(true);
+	const hidden = terminalMatchers.toHaveStyle.call({}, row, { invisible: false });
+	expect(hidden.pass).toBe(false);
+	expect(hidden.message()).toContain('invisible: true');
+	expect(hidden.message()).not.toContain('X');
 });
 
 test('style-filtered locators disambiguate identical text', async () => {
