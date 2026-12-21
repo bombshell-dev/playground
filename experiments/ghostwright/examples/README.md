@@ -24,13 +24,13 @@ Start with the [theme picker test](capture/theme.test.ts). It wraps two key pres
 `clip.io`. The [failure example](capture/failure.test.ts) leaves out Enter and
 checks that the failed capture still shows the selected theme.
 
-| Example | What to inspect |
-| --- | --- |
-| [Replay the keyboard](capture/keys.test.ts) | Click either Down key to see which theme it selected. Toggle Keys to hide the overlay. |
-| [Drag after a resize](capture/drag.test.ts) | The drop target moves when the terminal narrows. The gesture remains visible in the log even when the app receives zero mouse bytes. |
-| [Animate a volume slider](capture/animation.test.ts) | Read the knob's column from the screen at the start, midpoint and end of a 500 ms animation. |
-| [Redact a paste with Effection](capture/paste.test.ts) | The shell receives the token. The capture keeps the Enter bytes and omits the token. |
-| [Drop a PNG over a PTY](capture/kitty/drop.test.ts) | Compare the receiver's digest and the image reconstructed from the captured writes with the original PNG. |
+| Example                                                | What to inspect                                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| [Replay the keyboard](capture/keys.test.ts)            | Click either Down key to see which theme it selected. Toggle Keys to hide the overlay.                                               |
+| [Drag after a resize](capture/drag.test.ts)            | The drop target moves when the terminal narrows. The gesture remains visible in the log even when the app receives zero mouse bytes. |
+| [Animate a volume slider](capture/animation.test.ts)   | Read the knob's column from the screen at the start, midpoint and end of a 500 ms animation.                                         |
+| [Redact a paste with Effection](capture/paste.test.ts) | The shell receives the token. The capture keeps the Enter bytes and omits the token.                                                 |
+| [Drop a PNG over a PTY](capture/kitty/drop.test.ts)    | Compare the receiver's digest and the image reconstructed from the captured writes with the original PNG.                            |
 
 Open `.ghostwright/volume-slider/latest/replay.html` to scrub through 33
 draws. Run the test again and refresh the same file. The slider uses

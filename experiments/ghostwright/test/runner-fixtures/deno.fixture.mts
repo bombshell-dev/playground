@@ -1,7 +1,7 @@
 import { expect as base } from 'jsr:@std/expect@1.0.17';
 import { createRecorder, createTerminal, regionLocator } from 'ghostwright';
 import { withTerminalMatchers } from 'ghostwright/deno';
-import { renderRecordingHtml } from 'ghostwright/viewer';
+import { render, renderRecordingHtml } from 'ghostwright/viewer';
 
 const expect = withTerminalMatchers(base);
 
@@ -31,4 +31,21 @@ Deno.test('the installed package includes the offline viewer', async () => {
 	recorder.markFrame(125);
 	const html = await renderRecordingHtml(recorder.snapshot());
 	expect(html).toContain('"eventCount":1,"timestamp":125');
+});
+
+Deno.test('a key can land on a new draw without changing the screen', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 8, rows: 1 } });
+	terminal.appIO.output.write('Ready');
+
+	const clip = await terminal.capture(async ({ frame }) => {
+		await frame(0, ({ screen }) => screen.getByText('Ready'));
+		await frame(125, ({ keyboard }) => keyboard.press('Enter'));
+	});
+
+	expect(clip.recording.frames).toEqual([
+		{ timestamp: 0, eventCount: 1 },
+		{ timestamp: 125, eventCount: 1 },
+	]);
+	const html = await render(clip, { inputs: true });
+	expect(html).toContain('"inputs":[{"frame":1,"label":"Enter"}]');
 });

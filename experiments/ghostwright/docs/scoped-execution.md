@@ -246,10 +246,12 @@ function* save({ keyboard, screen }: EffectionTerminal) {
 	return (yield* screen.findByText('Saved')).text();
 }
 
-const clip = yield* terminal.capture(function* ({ frame }) {
-	yield* frame(0, ({ screen }) => screen.findByText('Ready'));
-	return yield* frame(125, save);
-});
+function* captureSave(terminal: EffectionTerminal) {
+	return yield* terminal.capture(function* ({ frame }) {
+		yield* frame(0, ({ screen }) => screen.findByText('Ready'));
+		return yield* frame(125, save);
+	});
+}
 ```
 
 ### Render a clip
@@ -329,11 +331,11 @@ the same bytes through hard links.
 Omit `artifacts` to keep display captures in memory. With `artifacts`
 enabled, `retention` decides which captures to export.
 
-| Retention | On success | On failure |
-| --- | --- | --- |
-| `'on'` | Replace `latest` | Replace `latest` and `last-failure` |
-| `'retain-on-failure'` (default) | Clear `latest` and preserve `last-failure` | Replace both |
-| `'off'` | Leave files alone | Leave files alone |
+| Retention                       | On success                                 | On failure                          |
+| ------------------------------- | ------------------------------------------ | ----------------------------------- |
+| `'on'`                          | Replace `latest`                           | Replace `latest` and `last-failure` |
+| `'retain-on-failure'` (default) | Clear `latest` and preserve `last-failure` | Replace both                        |
+| `'off'`                         | Leave files alone                          | Leave files alone                   |
 
 `artifacts.history` controls how many exported runs to retain per name.
 
