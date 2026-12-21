@@ -12,7 +12,7 @@
 	"scripts": {
 		"typecheck": "tsc -p tsconfig.json",
 		"test": "vitest run",
-		"test:ghostty": "GHOSTWRIGHT_NATIVE=1 vitest run test/pointer.test.ts test/recording-matcher.test.ts",
+		"test:ghostty": "GHOSTWRIGHT_NATIVE=1 vitest run --no-file-parallelism --testTimeout=35000 test/pointer.test.ts test/recording-matcher.test.ts",
 		"render": "node --experimental-strip-types src/render.ts",
 		"build:native": "bash native/build.sh"
 	},

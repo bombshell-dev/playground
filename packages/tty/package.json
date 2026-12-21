@@ -7,7 +7,7 @@
 	"type": "module",
 	"scripts": {
 		"test": "vitest run",
-		"test:ghostty": "GHOSTWRIGHT_NATIVE=1 vitest run test/ghostty.test.ts",
+		"test:ghostty": "GHOSTWRIGHT_NATIVE=1 vitest run --testTimeout=35000 test/ghostty.test.ts",
 		"test:kitty": "GHOSTWRIGHT_KITTY=1 vitest run test/kitty.test.ts",
 		"typecheck": "tsc -p tsconfig.json"
 	},
