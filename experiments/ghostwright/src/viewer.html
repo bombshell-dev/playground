@@ -67,6 +67,166 @@
 				max-height: 65vh;
 				padding: 22px;
 			}
+			#stage:has(img:not([hidden])) {
+				grid-template-columns: minmax(0, 1fr);
+			}
+			#stage img {
+				max-width: 100%;
+				max-height: calc(65vh - 44px);
+				object-fit: contain;
+			}
+			#stage img.zoomed {
+				max-width: none;
+				max-height: none;
+				cursor: grab;
+				image-rendering: pixelated;
+			}
+			#stage img.zoomed:active {
+				cursor: grabbing;
+			}
+			#pixels {
+				position: relative;
+				margin-left: auto;
+			}
+			#pixels summary {
+				list-style: none;
+				cursor: pointer;
+				color: var(--mint);
+				padding: 3px 6px;
+			}
+			#pixels summary::-webkit-details-marker {
+				display: none;
+			}
+			#pixels summary::after {
+				content: ' ▴';
+			}
+			#pixels[open] summary::after {
+				content: ' ▾';
+			}
+			#pixels div {
+				position: absolute;
+				z-index: 2;
+				bottom: calc(100% + 8px);
+				right: 0;
+				background: #1a1d23;
+				color: #edf0f4;
+				border: 1px solid var(--line);
+				box-shadow: 0 4px 20px #0006;
+				padding: 12px;
+				border-radius: 10px;
+				display: grid;
+				grid-template-columns: repeat(3, 1fr);
+				gap: 8px;
+				white-space: nowrap;
+			}
+			#pixels span,
+			#pixels a {
+				grid-column: 1 / -1;
+			}
+			#pixels a {
+				color: var(--mint);
+				text-underline-offset: 3px;
+			}
+			#pixels button {
+				padding: 4px 8px;
+			}
+			#pixels [aria-pressed='true'] {
+				border-color: var(--mint);
+			}
+			#toasts {
+				background: #0b0c10;
+				padding-bottom: 16px;
+				text-align: center;
+				height: 58px;
+			}
+			#toast {
+				display: inline-block;
+				font: 600 16px/1.5 var(--mono);
+				padding: 7px 16px;
+				color: var(--mint);
+				border-radius: 10px;
+				background: #22282f;
+				border: 1px solid #414a52;
+				box-shadow: 0 3px 0 #111317;
+				max-width: 95%;
+				white-space: nowrap;
+				overflow: hidden;
+				text-overflow: ellipsis;
+			}
+			@media (prefers-reduced-motion: no-preference) {
+				@keyframes press {
+					from {
+						transform: translateY(3px);
+						opacity: 0.55;
+					}
+				}
+				#toast span {
+					display: inline-block;
+					animation: press 110ms ease-out;
+				}
+			}
+			#strip {
+				display: flex;
+				align-items: center;
+				border-top: 1px solid var(--line);
+			}
+			#strip > button {
+				flex: none;
+				margin: 0 5px;
+				font: 22px/1.5 system-ui;
+				padding: 0 8px;
+			}
+			#rail {
+				overflow-x: auto;
+				scrollbar-width: none;
+				overscroll-behavior-x: contain;
+				mask-image: linear-gradient(
+					to right,
+					var(--left, black),
+					black 22px,
+					black calc(100% - 22px),
+					var(--right, black)
+				);
+
+				flex: 1;
+			}
+			#strip:has(#earlier:enabled) #rail {
+				--left: transparent;
+			}
+			#strip:has(#later:enabled) #rail {
+				--right: transparent;
+			}
+			#actions {
+				display: flex;
+				width: max-content;
+				gap: 8px;
+				padding: 12px 10px;
+			}
+			@media (max-width: 550px) {
+				#strip #actions button {
+					flex-direction: column;
+					gap: 2px;
+					padding: 4px 7px;
+				}
+			}
+			#actions button {
+				display: flex;
+				align-items: center;
+				gap: 9px;
+				white-space: nowrap;
+				box-shadow: 0 2px #111317;
+				font-weight: 600;
+			}
+			#actions small {
+				color: #a5adb9;
+				font: 12px var(--mono);
+			}
+			#actions [aria-current],
+			#keys[aria-pressed='true'] {
+				color: var(--mint);
+				border-color: var(--mint);
+				background: #1d3433;
+			}
 			#grid {
 				font: 32px/40px var(--mono);
 				white-space: pre;
@@ -152,9 +312,10 @@
 			<h1></h1>
 			<section>
 				<div id="stage">
-					<img alt="Rendered terminal frame" hidden />
+					<img alt="Rendered terminal frame" draggable="false" hidden />
 					<div id="grid"></div>
 				</div>
+				<div id="toasts" hidden><output id="toast" hidden></output></div>
 				<nav>
 					<button id="play">Play</button>
 					<button id="back" aria-label="Previous frame">←</button>
@@ -166,9 +327,29 @@
 						<option value="1" selected>1×</option>
 						<option value="2">2×</option>
 					</select>
+					<button id="keys" aria-pressed="true" hidden>Keys</button>
 					<output id="position"></output>
 				</nav>
-				<footer><span id="clock"></span><span id="inspect"></span></footer>
+				<div id="strip" hidden>
+					<button id="earlier" aria-label="Show earlier keys" hidden>‹</button>
+					<div id="rail">
+						<div id="actions" role="group" aria-label="Jump to a keyboard action"></div>
+					</div>
+					<button id="later" aria-label="Show later keys" hidden>›</button>
+				</div>
+				<footer>
+					<span id="clock"></span><span id="inspect"></span>
+					<details id="pixels" hidden>
+						<summary></summary>
+						<div>
+							<span id="dimensions"></span>
+							<button value="0" aria-pressed="true">Fit</button>
+							<button value="1" aria-pressed="false">100%</button>
+							<button value="2" aria-pressed="false">200%</button>
+							<a id="save" download>Save frame as PNG</a>
+						</div>
+					</details>
+				</footer>
 			</section>
 			<p id="hint"></p>
 			<pre hidden></pre>
@@ -178,9 +359,15 @@
 		</script>
 		<script>
 			const $ = (selector) => document.querySelector(selector);
-			const { title, failure, frames, states, clock, pixelRatio } = JSON.parse(
-				$('#data').textContent,
-			);
+			const {
+				title,
+				failure,
+				frames,
+				states,
+				clock,
+				pixelRatio,
+				inputs = [],
+			} = JSON.parse($('#data').textContent);
 			const last = frames.length - 1;
 			const grid = $('#grid'),
 				image = $('img'),
@@ -297,13 +484,151 @@
 				);
 				grid.replaceChildren(content);
 			}
+			const stage = $('#stage'),
+				pixels = $('#pixels');
+			let zoom = 0;
+			function sizeImage() {
+				image.width = Math.round(image.naturalWidth * (zoom || 1 / pixelRatio));
+				$('#dimensions').textContent = image.naturalWidth + ' × ' + image.naturalHeight + ' px';
+			}
+			image.onload = sizeImage;
+			for (const choice of pixels.querySelectorAll('button')) {
+				choice.onclick = () => {
+					const old = image.getBoundingClientRect(),
+						box = stage.getBoundingClientRect();
+					const x = (box.left + box.width / 2 - old.left) / old.width;
+					const y = (box.top + box.height / 2 - old.top) / old.height;
+					zoom = Number(choice.value);
+					stage.style.height = zoom ? box.height + 'px' : '';
+					image.classList.toggle('zoomed', !!zoom);
+					sizeImage();
+					const next = image.getBoundingClientRect();
+					stage.scrollBy(
+						next.left + next.width * x - box.left - box.width / 2,
+						next.top + next.height * y - box.top - box.height / 2,
+					);
+					pixels.querySelector('[aria-pressed="true"]').setAttribute('aria-pressed', 'false');
+					choice.setAttribute('aria-pressed', 'true');
+					$('summary').textContent = pixelRatio + '× PNG' + (zoom ? ' · ' + zoom * 100 + '%' : '');
+					pixels.open = false;
+					$('summary').focus({ preventScroll: true });
+				};
+			}
+			document.addEventListener('pointerdown', (event) => {
+				if (!pixels.contains(event.target)) pixels.open = false;
+			});
+			pixels.onkeydown = (event) => {
+				if (event.key === 'Escape') {
+					pixels.open = false;
+					$('summary').focus();
+				}
+			};
+			image.onpointerdown = (event) => {
+				if (zoom && event.pointerType === 'mouse' && event.button === 0)
+					image.setPointerCapture(event.pointerId);
+			};
+			image.onpointermove = (event) => {
+				if (image.hasPointerCapture(event.pointerId) && event.pointerType === 'mouse')
+					stage.scrollBy(-event.movementX, -event.movementY);
+			};
+			$('summary').textContent = pixelRatio + '× PNG';
+
+			const strip = $('#strip'),
+				rail = $('#rail'),
+				earlier = $('#earlier'),
+				later = $('#later');
+			function updateArrows() {
+				earlier.disabled = rail.scrollLeft <= 1;
+				later.disabled = rail.scrollLeft + rail.clientWidth >= rail.scrollWidth - 1;
+			}
+			earlier.onclick = () => rail.scrollBy(-rail.clientWidth * 0.8, 0);
+			later.onclick = () => rail.scrollBy(rail.clientWidth * 0.8, 0);
+			rail.onscroll = updateArrows;
+			const actions = $('#actions'),
+				toast = $('#toast'),
+				keys = $('#keys');
+			const groups = new Map();
+			const names = {
+				ArrowDown: '↓ Down',
+				ArrowUp: '↑ Up',
+				ArrowRight: '→ Right',
+				ArrowLeft: '← Left',
+				Enter: '↵ Enter',
+			};
+			for (const { frame, label } of inputs) {
+				const name = names[label] ?? label;
+				const button = document.createElement('button');
+				const time = document.createElement('small');
+				time.textContent = (frames[frame].timestamp / 1000).toFixed(2) + 's';
+				button.append(name, time);
+				button.title = 'Jump to frame ' + (frame + 1);
+				button.onclick = () => step(frame);
+				actions.append(button);
+				if (!groups.has(frame)) groups.set(frame, []);
+				groups.get(frame).push({ name, button });
+			}
+			let current;
+			const recent =
+				inputs.length &&
+				frames.map((_, i) => {
+					if (groups.has(i)) current = i;
+					return current;
+				});
+			let active;
+			function showKeys(time) {
+				if (!inputs.length) return;
+				const frame = recent[index];
+				const next =
+					frame !== undefined && time - frames[frame].timestamp < 750
+						? groups.get(frame)
+						: undefined;
+				if (next === active) return;
+				active?.forEach(({ button }) => button.removeAttribute('aria-current'));
+				active = next;
+				toast.hidden = !active;
+				if (!active) return;
+				const label = document.createElement('span');
+				label.textContent = active.map(({ name }) => name).join('  ·  ');
+				toast.replaceChildren(label);
+				active.forEach(({ button }) => button.setAttribute('aria-current', 'step'));
+				revealKey(active[0].button);
+			}
+			function revealKey(button) {
+				if (!button || strip.hidden) return;
+				const key = button.getBoundingClientRect(),
+					view = rail.getBoundingClientRect();
+				if (key.left < view.left + 20 || key.right > view.right - 20)
+					rail.scrollLeft += key.left - view.left - (view.width - key.width) / 2;
+			}
+			keys.hidden = strip.hidden = $('#toasts').hidden = !inputs.length;
+			if (inputs.length) {
+				const layout = new ResizeObserver(() => {
+					earlier.hidden = later.hidden = actions.scrollWidth <= strip.clientWidth;
+					revealKey(active?.[0].button);
+					updateArrows();
+				});
+				layout.observe(strip);
+				layout.observe(actions);
+			}
+			keys.onclick = () => {
+				strip.hidden = $('#toasts').hidden = !strip.hidden;
+				keys.setAttribute('aria-pressed', String(!strip.hidden));
+			};
 			function draw(i) {
 				index = Math.max(0, Math.min(i, last));
 				const { cells, image: png } = state();
 				image.hidden = !native;
 				grid.hidden = native;
-				if (native) image.srcset = 'data:image/png;base64,' + png + ' ' + pixelRatio + 'x';
-				else drawCells(cells);
+				pixels.hidden = !native;
+				$('#inspect').hidden = native;
+				if (native) {
+					image.src = 'data:image/png;base64,' + png;
+					$('#save').download = 'frame-' + (index + 1) + '.png';
+					$('#save').href = image.src;
+				} else {
+					pixels.open = false;
+					drawCells(cells);
+				}
 				$('#mode').textContent = native ? 'Inspect cells' : 'Native pixels';
 				$('#source').textContent =
 					(native ? 'Rendered pixels' : 'Cell preview · browser font') +
@@ -311,14 +636,13 @@
 					cells[0].length +
 					' × ' +
 					cells.length;
-				$('#inspect').textContent = native
-					? pixelRatio + '× PNG'
-					: 'Hover a cell to inspect its colors';
+				$('#inspect').textContent = 'Hover a cell to inspect its colors';
 				seek.value = index;
 				$('#back').disabled = !index;
 				$('#next').disabled = index === last;
 				$('#position').textContent = 'Frame ' + (index + 1) + ' / ' + frames.length;
 				const frame = frames[index];
+				showKeys(frame.timestamp);
 				const hold = index && frame.eventCount === frames[index - 1].eventCount;
 				$('#clock').textContent =
 					clock +
@@ -344,6 +668,7 @@
 					let next = index;
 					while (next < last && frames[next + 1].timestamp <= time) next++;
 					if (next !== index) draw(next);
+					showKeys(Math.min(time, frames[last].timestamp));
 					if (index === last) stop();
 					else animation = requestAnimationFrame(tick);
 				}
@@ -365,7 +690,7 @@
 			seek.oninput = () => step(Number(seek.value));
 			document.onkeydown = (event) => {
 				if (
-					event.target.matches('input, select') ||
+					event.target.matches('input, select, summary, a') ||
 					(event.key === ' ' && event.target.matches('button')) ||
 					event.altKey ||
 					event.ctrlKey ||

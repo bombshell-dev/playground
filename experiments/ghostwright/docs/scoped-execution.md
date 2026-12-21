@@ -281,6 +281,29 @@ keeps its renderer through `failedCapture(error)`. Saved recording JSON
 is portable. Use `render(recording, { renderer })` to select a renderer
 when loading it again.
 
+In a native replay, open the PNG menu to see the frame dimensions or
+save the original PNG. Fit keeps the frame in view. At 100% each source
+pixel occupies one CSS pixel. At 200% each occupies two per side.
+Drag or scroll to pan. Changing zoom leaves the recording unchanged.
+
+### Show keyboard actions
+
+Use `await render(clip, { inputs: true })` to add clickable keycaps to a
+[replay](../examples/capture/keys.test.ts). Click a key to pause on its
+draw. Long sequences scroll with playback. Swipe the strip or use its
+chevrons to browse other keys without seeking. The Keys button hides
+the overlay. A saved display recording alone
+has no keyboard metadata.
+
+Each input in `clip.io` has a zero-based `frameIndex`. Inputs land on the
+draw in progress or the next draw. Without explicit marks, they land on
+the next display event. If there is no later draw, the viewer uses the
+last available frame. Several actions can share a draw.
+
+The HTML includes named keys and modifiers. Printable keys, typed text
+and pastes appear as Key, Typing and Paste, even with `input: 'bytes'`.
+The application can still echo input to the screen.
+
 ### Keep a replay open while iterating
 
 Choose a stable `name` for each test and enable automatic exports. This

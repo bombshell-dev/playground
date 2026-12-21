@@ -21,11 +21,11 @@ test('viewer keeps duplicate draws, conceals hidden cells and embeds only inert 
 	const title = '</script><script>alert(1)</script>';
 	const html = await renderRecordingHtml(recorder.snapshot(), { title });
 	expect(html).not.toContain(title);
-	const data = JSON.parse(html.match(/id="data">([^<]+)<\/script>/)![1]!);
+	const data = viewerData(html);
 	expect(data.title).toBe(title);
-	expect(data.frames.map((f: { timestamp: number }) => f.timestamp)).toEqual([0, 0, 125]);
+	expect(data.frames.map((f) => f.timestamp)).toEqual([0, 0, 125]);
 	expect(Object.keys(data.states)).toEqual(['0', '1']);
-	const row = JSON.parse(data.states[1]).cells[0];
+	const row = JSON.parse(data.states[1]!).cells[0];
 	expect(row[0]).toMatchObject({ text: '界', width: 2, fg: 'palette:1' });
 	expect(row[2].text).toBe(' ');
 });
@@ -87,4 +87,57 @@ test('a failed capture retains the renderer without running it during failure ha
 	await expect(
 		render(evidence, { renderer: async () => ({ images: [Buffer.alloc(1)], pixelRatio: 0 }) }),
 	).rejects.toThrow('pixel ratio');
+});
+
+function viewerData(html: string): {
+	title: string;
+	inputs?: unknown;
+	frames: { timestamp: number }[];
+	states: Record<number, string>;
+} {
+	return JSON.parse(html.match(/id="data">([^<]+)<\/script>/)![1]!);
+}
+
+test('keyboard markers follow draws even when timestamps and display events repeat', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 10, rows: 1 } });
+	const clip = await terminal.capture(async ({ frame }) => {
+		await frame(0, () => terminal.appIO.output.write('Ready'));
+		await frame(0, ({ keyboard }) => keyboard.press('Shift+Tab'));
+		await frame(500, ({ keyboard }) => keyboard.press('ArrowDown'));
+		await frame(900, ({ keyboard }) => keyboard.press('ArrowDown'));
+	});
+	expect(viewerData(await render(clip)).inputs).toBeUndefined();
+	expect(viewerData(await render(clip.recording, { inputs: true })).inputs).toBeUndefined();
+	expect(viewerData(await render(clip, { inputs: true })).inputs).toEqual([
+		{ frame: 1, label: 'Shift+Tab' },
+		{ frame: 2, label: 'ArrowDown' },
+		{ frame: 3, label: 'ArrowDown' },
+	]);
+});
+
+test('unmarked input follows display order and never exposes typed or pasted bytes', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 10, rows: 1 } });
+	terminal.appIO.output.write('Setup');
+	const clip = await terminal.capture({ input: 'bytes' }, async ({ keyboard }) => {
+		await keyboard.press('Enter');
+		terminal.appIO.output.write('A');
+		await keyboard.press('λ');
+		await keyboard.type('hidden');
+		await keyboard.paste('private', { trace: 'redact' });
+		await keyboard.write(Buffer.from('raw input'));
+		terminal.appIO.output.write('B\x1b[6n');
+		await keyboard.press('Tab');
+	});
+	const html = await render(clip, { inputs: true });
+	expect(viewerData(html).inputs).toEqual([
+		{ frame: 0, label: 'Enter' },
+		{ frame: 1, label: 'Key' },
+		{ frame: 1, label: 'Typing' },
+		{ frame: 1, label: 'Paste' },
+		{ frame: 1, label: 'Tab' },
+	]);
+	expect(html).not.toContain('λ');
+	expect(html).not.toContain('private');
+	expect(html).not.toContain(Buffer.from('hidden').toString('base64'));
+	expect(html).not.toContain(Buffer.from('raw input').toString('base64'));
 });

@@ -21,6 +21,11 @@ export const FUNCTIONAL_KEYS: Readonly<Record<string, number>> = Object.freeze({
 	Escape: 120,
 });
 
+/** Safe to name in input metadata even when printable keys are withheld. */
+export function isNamedKey(key: string): boolean {
+	return Object.hasOwn(FUNCTIONAL_KEYS, key) || /^F\d{1,2}$/.test(key);
+}
+
 const MODIFIERS: Readonly<Record<string, keyof Omit<KeyPress, 'key'>>> = Object.freeze({
 	shift: 'shift',
 	ctrl: 'control',

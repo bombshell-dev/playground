@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { InvalidOptionsError } from './errors.ts';
+import { isNamedKey } from './keys.ts';
 import { formatColor } from './styles.ts';
+import type { IOEvent } from './tracing/io.ts';
 import {
 	replayRecording,
 	type CaptureEvidence,
@@ -14,6 +16,8 @@ export interface ViewerOptions {
 	/** Overrides the terminal default. Pass null to inspect only the cells. */
 	renderer?: RecordingRenderer | null;
 	title?: string;
+	/** Show keyboard actions without embedding printable keys or clipboard contents. */
+	inputs?: boolean;
 	/** Open on the last draw and show the assertion beside the recording. */
 	failure?: string;
 	/** A native renderer can supply one PNG per draw, in presentation order. */
@@ -39,6 +43,35 @@ function previewCells(screen: ScreenSnapshot): unknown[][] {
 			inverse: style.inverse || undefined,
 		})),
 	);
+}
+
+interface InputMarker {
+	frame: number;
+	label: string;
+}
+
+function inputMarkers(io: readonly IOEvent[]): InputMarker[] {
+	const markers: InputMarker[] = [];
+	for (const event of io) {
+		if (event.direction !== 'to-app' || !('offset' in event) || event.offset !== 0) continue;
+		const frame = event.frameIndex;
+		if (event.kind === 'type' || event.kind === 'paste') {
+			markers.push({ frame, label: event.kind === 'type' ? 'Typing' : 'Paste' });
+		} else if (event.kind === 'press') {
+			const key = event.key && isNamedKey(event.key) ? event.key : 'Key';
+			const label = [
+				event.control && 'Ctrl',
+				event.alt && 'Alt',
+				event.shift && 'Shift',
+				event.super && 'Super',
+				key,
+			]
+				.filter(Boolean)
+				.join('+');
+			markers.push({ frame, label });
+		}
+	}
+	return markers;
 }
 
 /** Build a self-contained viewer. Never embed escape sequences, OSC links or raw output. */
@@ -91,6 +124,7 @@ export async function render(
 	const data = JSON.stringify({
 		title: options.title ?? 'Terminal recording',
 		failure: options.failure,
+		inputs: options.inputs && 'io' in source ? inputMarkers(source.io) : undefined,
 		pixelRatio,
 		clock: recording.frames?.length ? 'Playback' : 'Capture',
 		frames,

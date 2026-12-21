@@ -26,7 +26,7 @@ export function chooseTheme({ input, output }: { input: Readable; output: Writab
 		});
 		const footer = confirmed
 			? paint(accent, `✓  Applied ${theme.name}`)
-			: paint('a2abbd', '↑ ↓  Move      ↵  Apply');
+			: paint('a2abbd', '↑ ↓  Move    Enter  Apply');
 		output.write(
 			[
 				'\x1b[?25l\x1b[2J\x1b[H',

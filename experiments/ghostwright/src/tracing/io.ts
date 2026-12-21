@@ -1,5 +1,5 @@
 import { GhostwrightError } from '../errors.ts';
-import { FUNCTIONAL_KEYS } from '../keys.ts';
+import { isNamedKey } from '../keys.ts';
 import { isPointerInteraction } from '../terminal/pointer.ts';
 import type {
 	KeyPress,
@@ -28,7 +28,10 @@ type Input = { direction: 'to-app' } & (
 /** Dispatch order relative to the application. Timestamps are elapsed capture milliseconds. */
 export type IOEvent = Readonly<
 	{ timestamp: number } & (
-		| Input
+		| (Input & {
+				/** Zero-based draw at dispatch, or the next available display event in an unmarked clip. */
+				frameIndex: number;
+		  })
 		| { direction: 'from-app'; kind: 'output'; bytes: number; base64: string }
 	)
 >;
@@ -54,10 +57,10 @@ function describe(chunk: InputChunk, includeBytes: boolean): InputAction {
 		return { ...action, ...(chunk.button !== undefined && { button: chunk.button }) };
 	if (action.kind !== 'press') return { kind: action.kind };
 	const { key, shift, control, alt, super: meta } = chunk.press!;
-	const named = Object.hasOwn(FUNCTIONAL_KEYS, key) || /^F\d{1,2}$/.test(key);
+
 	return {
 		kind: 'press',
-		...((includeBytes || named) && { key }),
+		...((includeBytes || isNamedKey(key)) && { key }),
 		...(shift && { shift: true }),
 		...(control && { control: true }),
 		...(alt && { alt: true }),
@@ -75,6 +78,7 @@ export class InputStream {
 	capture(options: {
 		signal: AbortSignal;
 		origin: number;
+		frameCount: () => number;
 		log: { readonly eventCount: number; readonly startedAt: number };
 		input: 'metadata' | 'bytes';
 		maxEvents: number;
@@ -82,7 +86,7 @@ export class InputStream {
 	}) {
 		const { log, signal, origin } = options;
 		const start = log.eventCount;
-		const inputs: { at: number; event: IOEvent }[] = [];
+		const inputs: { at: number; draw: number; event: Input & { timestamp: number } }[] = [];
 		let retained = 0;
 		let overflow = false;
 		const onInput = (event: Dispatch): void => {
@@ -93,16 +97,18 @@ export class InputStream {
 			}
 			const timestamp = performance.now() - origin;
 			const at = log.eventCount;
+			const draw = options.frameCount();
 			if ('viewport' in event) {
 				inputs.push({
 					at,
-					event: Object.freeze({
+					draw,
+					event: {
 						timestamp,
 						direction: 'to-app',
 						kind: 'resize',
 						viewport: Object.freeze({ ...event.viewport }),
 						actionSequence: event.sequence,
-					}),
+					},
 				});
 				return;
 			}
@@ -120,14 +126,15 @@ export class InputStream {
 				: { ...describe(event, include), actionSequence: event.sequence, offset: event.offset };
 			inputs.push({
 				at,
-				event: Object.freeze({
+				draw,
+				event: {
 					timestamp,
 					direction: 'to-app',
 					...action,
 					bytes: data.length,
 					...(include && { base64: Buffer.from(data).toString('base64') }),
 					...(redacted && { redacted: true as const }),
-				}),
+				},
 			});
 		};
 		const stop = (): void => {
@@ -138,7 +145,7 @@ export class InputStream {
 		signal.addEventListener('abort', stop, { once: true });
 
 		// Use the display position at dispatch, never timestamps, to order synchronous replies.
-		return (recording: Recording): readonly IOEvent[] => {
+		return (recording: Recording, marked: boolean): readonly IOEvent[] => {
 			stop();
 			if (overflow)
 				throw new GhostwrightError({
@@ -148,7 +155,12 @@ export class InputStream {
 			const io: IOEvent[] = [];
 			let next = 0;
 			for (let i = start; i <= recording.events.length; i++) {
-				while (inputs[next]?.at === i) io.push(inputs[next++]!.event);
+				while (inputs[next]?.at === i) {
+					const { draw, event } = inputs[next++]!;
+					// Inputs can arrive after the last redraw, or during an explicitly held frame.
+					const frameIndex = Math.min(marked ? draw : i - start, options.frameCount() - 1);
+					io.push(Object.freeze({ ...event, frameIndex }));
+				}
 				const event = recording.events[i];
 				if (event?.kind !== 'output') continue;
 				const timestamp = Math.max(

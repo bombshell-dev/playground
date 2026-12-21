@@ -200,7 +200,9 @@ export function beginClip(
 	const start = log.eventCount;
 	const startedAt = performance.now();
 	const origin = startedAt - log.startedAt;
+	const frames: FrameMark[] = [];
 	const finishIO = session.inputs.capture({
+		frameCount: () => frames.length,
 		log,
 		signal,
 		origin: startedAt,
@@ -208,7 +210,6 @@ export function beginClip(
 		maxBytes,
 		maxEvents,
 	});
-	const frames: FrameMark[] = [];
 	let completed: CaptureEvidence | undefined;
 	let drawing = false;
 	let pending: number | undefined;
@@ -263,7 +264,8 @@ export function beginClip(
 			if (completed) return completed;
 			const snapshot = log.snapshot();
 			if (drawing) throw new InvalidOptionsError('Await the last frame before leaving capture');
-			if (!frames.length) {
+			const marked = frames.length > 0;
+			if (!marked) {
 				for (let i = start; i < snapshot.events.length; i++)
 					frames.push(
 						Object.freeze({
@@ -281,7 +283,7 @@ export function beginClip(
 			const { renderer } = session.options;
 			completed = Object.freeze({
 				recording,
-				io: finishIO(recording),
+				io: finishIO(recording, marked),
 				...(renderer && { renderer }),
 			});
 			return completed;
