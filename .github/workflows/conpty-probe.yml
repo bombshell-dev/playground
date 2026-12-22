@@ -12,7 +12,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04]
+        include:
+          - { os: ubuntu-24.04, host: linux }
+          - { os: windows-2025, host: system }
+          - { os: windows-2025, host: pinned }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     defaults:
@@ -36,4 +39,11 @@ jobs:
           npm install --ignore-scripts --prefix .cache/probe --no-audit --no-fund effection@4.3.0
           mv .cache/probe/node_modules .
       - run: cargo build --locked --manifest-path native/conpty/Cargo.toml
+      - name: Compare the ConPTY version used by tui-test
+        if: matrix.host == 'pinned'
+        run: |
+          curl -fsSL --retry 3 -o .cache/probe/conpty.zip https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.25.260303002-preview/microsoft.windows.console.conpty.1.25.260303002-preview.nupkg
+          echo '7e477694e4095717c29725f7191ef13a5dda125e3a4d28a5fcc765a13dc9d967  .cache/probe/conpty.zip' | sha256sum --check
+          unzip -j .cache/probe/conpty.zip runtimes/win-x64/native/conpty.dll build/native/runtimes/x64/OpenConsole.exe -d native/conpty/target/debug
+          echo "GW_PROBE_PINNED=1" >> "$GITHUB_ENV"
       - run: node --experimental-transform-types --test --test-reporter=spec --test-timeout=15000 native/conpty/contract.mjs

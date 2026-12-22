@@ -99,9 +99,30 @@ test('measure Kitty graphics and pixel size queries through the OS terminal', as
 		visible: terminal.screen.getText().trim(),
 	};
 	t.diagnostic(JSON.stringify(report));
-	assert.ok(report.visible.includes('reply='));
+	assert.ok(report.cellQuery && report.areaQuery);
+	assert.ok(
+		report.visible.includes('reply=' + Buffer.from('\x1b[6;19;9t\x1b[4;228;540t').toString('hex')),
+	);
 	if (process.platform === 'linux') {
 		assert.ok(report.kittyImage);
-		assert.ok(report.cellQuery && report.areaQuery);
 	}
+});
+
+test('send Kitty APC directly through the console without Node', async (t) => {
+	const terminal = await launchTerminal({
+		command: fileURLToPath(new URL(`./target/debug/kitty${extension}`, import.meta.url)),
+		trace: 'off',
+	});
+	t.after(() => terminal.close());
+	const result = await terminal.process.waitForExit();
+	assert.equal(result.exitCode, 0);
+	assert.ok(result.ptyEof);
+	assert.ok(terminal.screen.getByText('before'));
+	assert.ok(terminal.screen.getByText('after'));
+	const raw = Buffer.from(terminal.screen.rawOutput()).toString();
+	const image = await terminal.graphics.inspectImage(42);
+	t.diagnostic(
+		JSON.stringify({ directConsole: true, kittyImage: Boolean(image), raw: raw.slice(-512) }),
+	);
+	if (process.platform === 'linux') assert.ok(image);
 });

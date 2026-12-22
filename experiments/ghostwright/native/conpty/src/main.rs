@@ -45,6 +45,7 @@ fn size(view: Viewport) -> Result<PtySize> {
 struct Session {
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     input: mpsc::SyncSender<Frame>,
+    exited: mpsc::Receiver<()>,
     killer: Box<dyn ChildKiller + Send + Sync>,
 }
 
@@ -91,6 +92,7 @@ impl Session {
         let master = Arc::new(Mutex::new(Some(pair.master)));
         let closing = master.clone();
         let events = replies.clone();
+        let (finished, exited) = mpsc::channel();
         thread::spawn(move || {
             let status = child.wait();
             let _ = reply(&events, |p| {
@@ -102,11 +104,13 @@ impl Session {
             });
             let console = closing.lock().unwrap().take();
             drop(console);
+            let _ = finished.send(());
         });
         Ok(Self {
             master,
             input,
             killer,
+            exited,
         })
     }
 
@@ -121,6 +125,8 @@ impl Drop for Session {
         if self.master.lock().unwrap().is_some() {
             let _ = self.killer.kill();
         }
+        // Wait for the child to be reaped before acknowledging CLOSE.
+        let _ = self.exited.recv_timeout(std::time::Duration::from_secs(2));
     }
 }
 
