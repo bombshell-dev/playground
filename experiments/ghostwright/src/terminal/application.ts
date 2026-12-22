@@ -63,6 +63,21 @@ function reply<T>(): Reply<T> {
 	return { future, resolve, reject };
 }
 
+function isScript<T, I>(result: Script<T, I> | Promise<unknown> | void): result is Script<T, I> {
+	if (!result || typeof result !== 'object' || 'then' in result) return false;
+	if (Symbol.asyncIterator in result)
+		return typeof result.next === 'function' && typeof result.return === 'function';
+	// Ordinary callbacks may return a handle or a collection of handles.
+	if (
+		Array.isArray(result) ||
+		result instanceof Set ||
+		result instanceof Map ||
+		ArrayBuffer.isView(result)
+	)
+		return false;
+	return typeof result[Symbol.iterator] === 'function';
+}
+
 async function drive<T, I>(
 	script: Script<T, I>,
 	{ signal, checkpoint }: ApplicationIO<T, I>,
@@ -155,7 +170,10 @@ export function applicationRunner(connection: InProcessConnection): RunApplicati
 			if (flush) yield* until(flush);
 			// Synchronous streams still need to let input and cancellation run between draws.
 			else if (!steps) yield* sleep(0);
-			if (steps) return yield* steps.pause(value);
+			if (steps) {
+				appIO.signal.throwIfAborted();
+				return yield* steps.pause(value);
+			}
 			// The automatic overload requires the application to accept undefined.
 			return undefined as I;
 		}
@@ -163,16 +181,13 @@ export function applicationRunner(connection: InProcessConnection): RunApplicati
 		async function start(): Promise<void> {
 			const io = { ...appIO, checkpoint };
 			const result = body(io);
-			if (!result || typeof result !== 'object' || 'then' in result) {
-				if (steps) {
-					if (result) connection.track(result);
-					throw new InvalidOptionsError('Manual execution requires a generator');
-				}
-				await result;
-				return;
+			if (isScript(result)) return drive(result, io);
+			if (steps) {
+				if (result && typeof result === 'object' && 'then' in result)
+					connection.track(Promise.resolve(result));
+				throw new InvalidOptionsError('Manual execution requires a generator');
 			}
-
-			await drive(result, io);
+			await result;
 		}
 
 		const work = start();

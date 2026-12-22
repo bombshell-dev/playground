@@ -216,4 +216,22 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 		await terminal.close();
 		assert.match(terminal.screen.getText(), /hello/);
 	});
+
+	test('automatic callbacks may return an application handle', async () => {
+		await using terminal = await createTerminal();
+		terminal.run(({ output }) => {
+			output.write('Ready');
+			return { stop() {} };
+		});
+		await terminal.screen.findByText('Ready');
+	});
+
+	test('manual execution rejects an ordinary return value with a diagnostic', async () => {
+		const terminal = await createTerminal();
+		const app = terminal.run(() => ({ stop() {} }), { manual: true });
+		const error = { code: 'GW_INVALID_OPTIONS' };
+		const ready = app.ready.catch((cause) => cause);
+		await assert.rejects(terminal.close(), error);
+		assert.equal((await ready).code, error.code);
+	});
 });

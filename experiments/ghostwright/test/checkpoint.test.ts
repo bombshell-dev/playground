@@ -331,3 +331,21 @@ test('a generator finishing on input EOF can report its cleanup error', async ()
 	await reading.promise;
 	await expect(terminal.close()).rejects.toBe(cleanupFailure);
 });
+
+test('a cleanup checkpoint never waits for a manual step after close', async () => {
+	const terminal = await createTerminal({ transport: streams() });
+	const app = terminal.run(
+		function* ({ checkpoint, output }) {
+			try {
+				yield* checkpoint('ready');
+			} finally {
+				output.write('Restored');
+				yield* checkpoint('done');
+			}
+		},
+		{ manual: true },
+	);
+	await app.ready;
+	await terminal.close();
+	expect(terminal.screen.getText()).toContain('Restored');
+});
