@@ -275,7 +275,7 @@
 			"sha256": "ec599cf2e8fd258cff56895a416d2c55bcb99cef223727698bff99fa24c77b03"
 		},
 		"artifacts/pty-host-linux-arm64": {
-			"sha256": "72a3ad0a0affa855fc0d64157052147675fba0e959b30c010809d4ed18da304a"
+			"sha256": "5c11618b883d7e309095d27231b01b36f79fb18975ad6b45f5c93b4548a7106c"
 		},
 		"artifacts/pty-host-linux-x64": {
 			"sha256": "bfdc59fd6f510180e5759954ed6a2c2b4382688143283dcc1f6c7440ad7000f6"
