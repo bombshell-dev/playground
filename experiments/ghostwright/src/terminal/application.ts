@@ -138,11 +138,17 @@ function manualSteps<T, I>(signal: AbortSignal): ManualSteps<T, I> {
 
 	return {
 		app,
-		pause(value: T): Operation<I> {
+		*pause(value: T): Operation<I> {
 			if (resume) throw new InvalidOptionsError('Only one checkpoint can be active');
-			resume = withResolvers<I>();
+			const step = withResolvers<I>();
+			resume = step;
 			pending.resolve(value);
-			return resume.operation;
+			try {
+				return yield* step.operation;
+			} finally {
+				// A race can cancel this checkpoint before next() resumes it.
+				if (resume === step) resume = undefined;
+			}
 		},
 		end(error: unknown) {
 			ended = true;

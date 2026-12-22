@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { ensure, spawn, suspend } from 'effection';
+import { ensure, race, spawn, suspend, withResolvers } from 'effection';
 import {
 	type AppIO,
 	createTerminal,
@@ -51,6 +51,24 @@ test('Effection and async callers share a checkpoint', async () => {
 		expect(terminal.screen.getByText('Saved').text()).toBe('Saved');
 	});
 	expect(await app.ready).toBe('first');
+});
+
+test('next resumes the active checkpoint after a race cancels the first', async () => {
+	await using terminal = await createTerminal({ transport: streams() });
+	const cancel = withResolvers<string>();
+	const app = terminal.run<string, string>(
+		function* ({ checkpoint }) {
+			yield* race([checkpoint('opening'), cancel.operation]);
+			const input = yield* checkpoint('open');
+			yield* checkpoint(input);
+		},
+		{ manual: true },
+	);
+
+	expect(await app.ready).toBe('opening');
+	cancel.resolve('cancelled');
+	expect(await app.next('saved')).toBe('saved');
+	expect(await app.ready).toBe('opening');
 });
 
 test('a held frame and a failed assertion keep the right draw in the recording', async () => {

@@ -98,6 +98,11 @@ await terminal.execute(function* () {
 Wait for the preceding draw before requesting another. Calling `next()`
 while a draw is pending throws. If the application ends before a requested
 draw, the future rejects. Application errors also reach the terminal owner.
+
+If an Effection race cancels a checkpoint, a value already delivered by
+`ready` or `next()` stays valid. The next call to `next()` resumes whichever
+checkpoint is currently paused. It throws if none is waiting.
+
 Closing the terminal ends stdin and cancels the application's Effection
 scope. In an async generator, use the supplied `signal` to cancel other
 blocking work. JavaScript cannot interrupt an arbitrary promise. If the
