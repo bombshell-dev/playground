@@ -1,4 +1,10 @@
-import { artifactRoot, PACKAGE_VERSION, readManifest, readVerifiedAsset } from './assets.ts';
+import {
+	artifactRoot,
+	PACKAGE_VERSION,
+	readManifest,
+	readVerifiedAsset,
+	verifyHostProtocol,
+} from './assets.ts';
 import { realpath } from 'node:fs/promises';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve, sep } from 'node:path';
@@ -137,7 +143,8 @@ export async function resolveAssets(
 				key: `artifacts/${terminfoPath}`,
 			},
 		]) {
-			await readVerifiedAsset(path, lock.artifacts[key]?.sha256);
+			const bytes = await readVerifiedAsset(path, lock.artifacts[key]?.sha256);
+			if (path === rh) verifyHostProtocol(bytes);
 		}
 		return { root: rr, host: rh, terminfo, wasm };
 	} catch (cause) {

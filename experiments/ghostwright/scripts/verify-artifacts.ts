@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { access, constants, lstat, readdir, readFile } from 'node:fs/promises';
 import { pointerShapes } from '../src/terminal/pointer.ts';
+import { PROTOCOL_MARKER, PROTOCOL_VERSION } from '../src/pty/protocol.ts';
 import { terminfoEntries } from '../src/assets.ts';
 import { GhostwrightError } from '../src/errors.ts';
 
@@ -24,7 +25,7 @@ function hostTarget(bytes: Buffer): string | undefined {
 
 const root = new URL('..', import.meta.url),
 	lock = JSON.parse(await readFile(new URL('ghostty.lock.json', root), 'utf8'));
-if (lock.protocolVersion !== 1 || lock.bindingVersion !== 3)
+if (lock.protocolVersion !== PROTOCOL_VERSION || lock.bindingVersion !== 3)
 	throw new GhostwrightError({
 		code: 'GW_VERSION_MISMATCH',
 		message: 'protocol or binding version mismatch',
@@ -69,8 +70,8 @@ for (const path of new Set([...required, ...hosts, ...Object.keys(lock.artifacts
 			problems.push(
 				`${path}: expected a matching host, found ${target ?? 'an unknown executable format'}`,
 			);
-		if (!contents.includes(Buffer.from(`GWPT_PROTOCOL_VERSION=${lock.protocolVersion}`)))
-			problems.push(`${path}: protocol marker mismatch`);
+		if (!contents.includes(PROTOCOL_MARKER))
+			problems.push(`${path}: protocol marker mismatch. Rebuild the host with bun run setup.`);
 	}
 	verified++;
 }

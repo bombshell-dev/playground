@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
+import { verifyHostProtocol } from '../src/assets.ts';
 import { decodeCbor, encodeCbor, encodeFrame, FrameDecoder, FrameKind } from '../src/pty/protocol';
 describe('GWPT protocol', () => {
+	test('a host built before private PTY support needs a rebuild', () => {
+		const oldHost = Buffer.from('GWPT_PROTOCOL_VERSION=1\0');
+		expect(() => verifyHostProtocol(oldHost)).toThrow('bun run setup');
+	});
 	test('deterministic CBOR round trip', () => {
 		const value = {
 			viewport: { columns: 80, rows: 24 },

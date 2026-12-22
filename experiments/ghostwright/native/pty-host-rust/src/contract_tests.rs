@@ -1,9 +1,9 @@
-use crate::protocol::{decode_signal, decode_spawn, kind, Protocol, HEADER_SIZE};
+use crate::protocol::{decode_signal, decode_spawn, kind, Protocol, HEADER_SIZE, VERSION};
 
 fn frame(payload: &[u8]) -> Vec<u8> {
     let mut frame = vec![0; HEADER_SIZE];
     frame[..4].copy_from_slice(b"GWPT");
-    frame[4..6].copy_from_slice(&1u16.to_le_bytes());
+    frame[4..6].copy_from_slice(&VERSION.to_le_bytes());
     frame[6..8].copy_from_slice(&3u16.to_le_bytes());
     frame[8..12].copy_from_slice(&1u32.to_le_bytes());
     frame[16..20].copy_from_slice(&(payload.len() as u32).to_le_bytes());

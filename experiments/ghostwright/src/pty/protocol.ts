@@ -1,6 +1,7 @@
 import { ProtocolError } from '../errors.ts';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_MARKER = `GWPT_PROTOCOL_VERSION=${PROTOCOL_VERSION}\0`;
 export const HEADER_SIZE = 20;
 export const MAGIC = new Uint8Array([0x47, 0x57, 0x50, 0x54]);
 export const enum FrameKind {
@@ -208,7 +209,9 @@ export class FrameDecoder {
 				correlation = d.getUint32(12, true),
 				length = d.getUint32(16, true);
 			if (version !== PROTOCOL_VERSION)
-				throw new ProtocolError(`Unsupported protocol version ${version}`);
+				throw new ProtocolError(
+					`Unsupported PTY protocol version ${version}, expected ${PROTOCOL_VERSION}. Rebuild the PTY host.`,
+				);
 			const max = payloadLimit(kind);
 			if (length > max) throw new ProtocolError(`Frame payload exceeds ${max} bytes`);
 			if (this.#buffer.length < HEADER_SIZE + length) break;

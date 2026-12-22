@@ -160,7 +160,7 @@ Leaving the callback normally, throwing, or cancelling enters the same idempoten
 
 ## Sidecar protocol
 
-JavaScript and the PTY host communicate over host stdin/stdout using the versioned GWPT binary protocol. Host stderr is crash diagnostics only.
+JavaScript and the PTY host communicate over host stdin/stdout using version 2 of the GWPT binary protocol. Host stderr is crash diagnostics only.
 
 A 20-byte little-endian header contains:
 

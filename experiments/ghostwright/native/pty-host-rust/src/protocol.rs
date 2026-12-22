@@ -4,14 +4,14 @@ use std::convert::Infallible;
 use std::io;
 use thiserror::Error;
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const HEADER_SIZE: usize = 20;
 pub const CONTROL_LIMIT: usize = 1024 * 1024;
 pub const RAW_LIMIT: usize = 65_536;
 
 #[used]
 #[no_mangle]
-pub static GWPT_PROTOCOL_MARKER: [u8; 24] = *b"GWPT_PROTOCOL_VERSION=1\0";
+pub static GWPT_PROTOCOL_MARKER: [u8; 24] = *b"GWPT_PROTOCOL_VERSION=2\0";
 
 pub mod kind {
     pub const HELLO: u16 = 0x0001;
@@ -234,7 +234,7 @@ impl Protocol {
         encoder
             .map(3)?
             .str("version")?
-            .u32(1)?
+            .u16(VERSION)?
             .str("platform")?
             .str("posix")?
             .str("hostVersion")?
