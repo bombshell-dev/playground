@@ -202,10 +202,13 @@ export class InProcessConnection {
 					);
 				}),
 			]);
-			if (this.#failure) throw this.#failure;
+		} catch (cause) {
+			// A final flush on a dead PTY must not mask the error that stopped the app.
+			throw this.#failure ?? cause;
 		} finally {
 			clearTimeout(deadline);
 			this.#transport.destroy();
 		}
+		if (this.#failure) throw this.#failure;
 	}
 }

@@ -184,6 +184,13 @@ At a capture boundary Ghostwright waits for queued writes, then sends
 request. A full queue of 1,024 pending flushes returns `GW_BACKPRESSURE`.
 Applications may still produce more output after processing input.
 
+The private PTY has a five-second deadline for `HELLO` and `OPEN`. After
+startup the app can pause in a debugger or delay reading input without
+losing the terminal. Host exit rejects pending requests. Capture cancellation
+can interrupt a blocked write, and closing the terminal bounds application
+cleanup and PTY release to one second. Launched commands keep their
+configured host command deadline.
+
 The spawn barrier establishes and reports trusted PID/process-group information before application code can create descendants. Exec confirmation completes the public spawn operation.
 
 The host bounds queued PTY input at 4 MiB / 1,024 writes and protocol output at 8 MiB. It pauses PTY reads above 4 MiB of queued protocol output. Close and cancel-write commands can overtake blocked PTY input. Input completion acknowledges bytes accepted by the PTY, not application processing. Interrupted native writes report `GW_WRITE_INTERRUPTED` and their partial `bytesWritten` count. Cancellation removes only the unwritten remainder. Client disappearance triggers process cleanup; final protocol flushing has a one-second bound.

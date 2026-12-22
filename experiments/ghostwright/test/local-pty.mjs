@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
 import { describe, test } from 'node:test';
 import {
 	createRecorder,
@@ -147,6 +148,53 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 		await t.screen.findByText('Ready');
 		await t.close();
 		assert.match(t.screen.getText(), /Restored/);
+	});
+
+	test('pausing the event loop during a draw keeps the PTY alive', async (t) => {
+		await using terminal = await createTerminal();
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		terminal.appIO.output.write('Ready');
+		t.mock.timers.tick(5500);
+		t.mock.timers.reset();
+
+		await terminal.screen.findByText('Ready');
+	});
+
+	test('input waits for a slow reader past the host startup deadline', async (t) => {
+		await using terminal = await createTerminal();
+		const { input } = terminal.appIO;
+		input.setRawMode(true);
+		// Wait for the raw-mode acknowledgement before pausing the reader.
+		await terminal.resize({ columns: 60, rows: 10 });
+		const bytes = Buffer.alloc(200_000, 97);
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const writing = terminal.keyboard.write(bytes);
+		await setImmediate();
+		t.mock.timers.tick(5500);
+		t.mock.timers.reset();
+
+		const chunks = [];
+		let received = 0;
+		input.on('data', (chunk) => {
+			chunks.push(chunk);
+			received += chunk.length;
+			if (received >= bytes.length) terminal.appIO.output.write('Received');
+		});
+		await writing;
+		await terminal.screen.findByText('Received');
+		assert.equal(received, bytes.length);
+		assert.ok(Buffer.concat(chunks).equals(bytes));
+	});
+
+	test('close interrupts a blocked keyboard write without a command deadline', async () => {
+		const terminal = await createTerminal();
+		terminal.appIO.input.setRawMode(true);
+		await terminal.keyboard.press('a');
+		const writing = terminal.keyboard.write(new Uint8Array(200_000));
+		const interrupted = writing.catch((error) => error);
+		await setImmediate();
+		await terminal.close();
+		assert.equal(await interrupted, terminal.appIO.signal.reason);
 	});
 
 	test('a blocked keyboard write can be cancelled without losing the terminal', async () => {
