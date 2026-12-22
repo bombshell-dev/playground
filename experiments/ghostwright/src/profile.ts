@@ -158,8 +158,7 @@ export async function resolveAssets(
 	const terminfoPath =
 		process.platform === 'darwin' ? 'terminfo/78/xterm-ghostty' : 'terminfo/x/xterm-ghostty';
 	const root = artifactRoot,
-		bundledHost = resolve(root, `pty-host-${target()}`),
-		host = testPtyHostPath ?? bundledHost,
+		host = testPtyHostPath ?? resolve(root, `pty-host-${target()}`),
 		terminfo = resolve(root, 'terminfo');
 	try {
 		const rr = await realpath(root),
@@ -185,7 +184,7 @@ export async function resolveAssets(
 	} catch (cause) {
 		if ((cause as NodeJS.ErrnoException)?.code === 'ENOENT')
 			throw new AssetIntegrityError(
-				`Missing Ghostwright artifact for ${target()}: ${(cause as NodeJS.ErrnoException).path}. Install a package built for this platform or run \`bun run setup\` in a source checkout.`,
+				`Missing Ghostwright artifact for ${process.platform}-${process.arch}: ${(cause as NodeJS.ErrnoException).path}. Install a package built for this platform or run \`bun run setup\` in a source checkout.`,
 				{ cause },
 			);
 		if ('Deno' in globalThis && !(cause instanceof AssetIntegrityError))

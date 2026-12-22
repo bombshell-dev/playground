@@ -211,7 +211,7 @@ impl Session {
                 self.adopt(pty.master)?;
                 self.cleanup = request.cleanup;
 
-                protocol.spawned(correlation, child.as_raw(), child.as_raw())?;
+                protocol.spawned(correlation, child.as_raw() as u32, Some(child.as_raw()))?;
                 write_all_fd(barrier_write.as_raw_fd(), b"x")?;
                 drop(barrier_write);
 

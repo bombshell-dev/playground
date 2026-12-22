@@ -63,7 +63,13 @@ pub struct Frame {
     pub payload: Vec<u8>,
 }
 
-pub use crate::pty::Viewport;
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Viewport {
+    pub columns: u16,
+    pub rows: u16,
+    pub width_pixels: u16,
+    pub height_pixels: u16,
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct CleanupOptions {
@@ -178,7 +184,7 @@ impl Protocol {
         Ok(())
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, windows))]
     pub fn take_output(&mut self) -> Vec<u8> {
         self.output.drain(..).collect()
     }
@@ -189,6 +195,7 @@ impl Protocol {
     pub fn can_read_pty(&self) -> bool {
         self.output.len() < 4 * 1024 * 1024
     }
+    #[cfg(unix)]
     pub fn flush_output(&mut self) -> Result<(), ProtocolError> {
         while !self.output.is_empty() {
             let bytes = self.output.as_slices().0;
@@ -236,24 +243,30 @@ impl Protocol {
             .str("version")?
             .u16(VERSION)?
             .str("platform")?
-            .str("posix")?
+            .str(if cfg!(windows) { "conpty" } else { "posix" })?
             .str("hostVersion")?
             .str("0.1.0")?;
         self.emit(kind::READY, correlation, &encoder.into_writer())
     }
 
-    pub fn spawned(&mut self, correlation: u32, pid: i32, pgid: i32) -> Result<(), ProtocolError> {
+    pub fn spawned(
+        &mut self,
+        correlation: u32,
+        pid: u32,
+        pgid: Option<i32>,
+    ) -> Result<(), ProtocolError> {
         let mut encoder = Encoder::new(Vec::new());
         encoder
-            .map(4)?
+            .map(if pgid.is_some() { 4 } else { 3 })?
             .str("pid")?
-            .i32(pid)?
+            .u32(pid)?
             .str("ttyName")?
             .str("pty")?
             .str("execPending")?
-            .bool(true)?
-            .str("processGroupId")?
-            .i32(pgid)?;
+            .bool(true)?;
+        if let Some(pgid) = pgid {
+            encoder.str("processGroupId")?.i32(pgid)?;
+        }
         self.emit(kind::SPAWNED, correlation, &encoder.into_writer())
     }
 

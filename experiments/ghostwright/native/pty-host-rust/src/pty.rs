@@ -1,16 +1,9 @@
 //! The same PTY pair backs a launched process and an in-process application.
+use crate::protocol::Viewport;
 use nix::pty::{openpty, OpenptyResult, Winsize};
 use nix::sys::termios::{tcgetattr, tcsetattr, InputFlags, SetArg};
 use std::io;
 use std::os::fd::RawFd;
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Viewport {
-    pub columns: u16,
-    pub rows: u16,
-    pub width_pixels: u16,
-    pub height_pixels: u16,
-}
 
 impl From<Viewport> for Winsize {
     fn from(v: Viewport) -> Self {

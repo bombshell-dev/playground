@@ -1,0 +1,39 @@
+name: Ghostwright ConPTY probe
+
+on:
+  push:
+    branches: [spike/ghostwright-conpty]
+
+permissions:
+  contents: read
+
+jobs:
+  conpty:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: experiments/ghostwright
+        shell: bash
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.22.0'
+          package-manager-cache: false
+      - name: Use the same verified Ghostty WASM and terminfo on both runners
+        run: |
+          mkdir -p .cache/probe
+          curl -fsSL --retry 3 -o .cache/probe/ghostwright.tgz https://github.com/bombshell-dev/playground/releases/download/ghostwright-3ddea2b7d41d1a7f40d55c13cbffd76b26ae8c79/ghostwright.tgz
+          echo '492dcb07b18d6dc0f5ca559419c8ba52e4010c174274db7d5d7d0b9971306341  .cache/probe/ghostwright.tgz' | sha256sum --check
+          tar xzf .cache/probe/ghostwright.tgz --strip-components=1 package/artifacts/ghostty-vt.wasm package/artifacts/terminfo
+          npm install --ignore-scripts --prefix .cache/probe --no-audit --no-fund effection@4.3.0
+          mv .cache/probe/node_modules .
+      - run: cargo build --locked --manifest-path native/conpty/Cargo.toml
+      - run: node --experimental-transform-types --test --test-reporter=spec --test-timeout=15000 native/conpty/contract.mjs
