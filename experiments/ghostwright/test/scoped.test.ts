@@ -392,12 +392,15 @@ test('trace replay uses the live description pairing path', async () => {
 	}
 });
 
-test('settlement completes without requiring new output', async () => {
+test('a focused field settles without another repaint', async () => {
+	const focused = defineLocator<Description>('rig', 'focused field', (description) =>
+		description.focused ? [description.bounds] : [],
+	);
 	await withTerminal(launch(), async (t) => {
 		expect((await t.screen.findBy(field)).text()).toContain('Ready');
-		const result = await t.capture({ until: settled(field, 10) }, async (scope) => {
+		const result = await t.capture({ until: settled(focused, 10) }, async (scope) => {
 			await scope.keyboard.type('f');
 		});
-		expect(result.observations.length).toBeGreaterThan(0);
+		expect(focused.resolve(result.observations.at(-1)!)[0]!.text()).toContain('Ready');
 	});
 });

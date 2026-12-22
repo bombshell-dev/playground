@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { expect, test } from 'bun:test';
-import { createTerminal, withTerminal } from '../src/index.ts';
+import { createTerminal, streams, withTerminal } from '../src/index.ts';
 import { HistoryChangedError, ProcessExitedError, TerminalAssertionError } from '../src/errors.ts';
 
 const node = process.execPath;
@@ -83,7 +83,10 @@ test('history page boundaries retain soft-wrap continuation metadata', async () 
 });
 
 test('packed styles and link targets survive the transition into scrollback', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 8, rows: 2 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 8, rows: 2 },
+	});
 	const { appIO, screen, history } = terminal;
 	appIO.output.write(
 		'\x1b[1;2;3;4:3;5;7;8;9;53;38;5;42;48;2;1;2;3;58;5;123m' +
@@ -220,7 +223,7 @@ test('revision collection reports timeout distinctly from process exit', async (
 });
 
 test('a receipt recovers overwritten output and collection stops at its first match', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { appIO, keyboard, revisions, screen } = terminal;
 	appIO.input.on('data', () => {
 		appIO.output.write('\rSaving');
@@ -261,7 +264,10 @@ test('collection after EOF still checks retained revisions before reporting exit
 });
 
 test('history reads the lines that have left the visible screen', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 2 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 12, rows: 2 },
+	});
 	terminal.appIO.output.write('first\r\nsecond\r\nthird\r\nfourth');
 	expect(terminal.screen.queryByText('first')).toBeNull();
 	expect(terminal.screen.getByText('third').bounds.row).toBe(0);

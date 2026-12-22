@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test';
-import { createTerminal } from 'ghostwright';
+import { createTerminal, pty, streams } from 'ghostwright';
 import { chooseTheme } from './theme.ts';
 
-test('preview a theme with the arrow keys and apply it', async () => {
-	await using terminal = await createTerminal();
+test.each([streams(), pty()])('preview and apply a theme with $name', async (transport) => {
+	await using terminal = await createTerminal({ transport, viewport: { columns: 52, rows: 9 } });
 	const { appIO, screen, keyboard } = terminal;
 	terminal.run(() => chooseTheme(appIO));
 

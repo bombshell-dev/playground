@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { terminalMatchers } from '../src/runner-matchers.ts';
 import { DEFAULT_ASSERTION_TIMEOUT_MS } from '../src/types.ts';
 import { InvalidKeyError } from '../src/errors.ts';
-import { createTerminal, regionLocator, textLocator, withTerminal } from '../src/index.ts';
+import { createEmulator, regionLocator, textLocator, withTerminal } from '../src/index.ts';
 
 /** Emits red "ALERT", plain "READY", then parks the cursor on a known cell. */
 const coloured = {
@@ -34,8 +34,8 @@ test('style mismatch reports the rendered colour', async () => {
 });
 
 test('style failures locate the first wrong cell beyond the preview', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 10, rows: 3 } });
-	terminal.appIO.output.write('\x1b[2;3Habc界\x1b[4;32mZ');
+	await using terminal = await createEmulator({ viewport: { columns: 10, rows: 3 } });
+	terminal.write('\x1b[2;3Habc界\x1b[4;32mZ');
 	const word = terminal.screen.getByText('abc界Z');
 	const style = { underline: 0 };
 	for (const result of [
@@ -51,8 +51,8 @@ test('style failures locate the first wrong cell beyond the preview', async () =
 });
 
 test('style evidence masks invisible text and accepts a later matching occurrence', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 1 } });
-	terminal.appIO.output.write('Save\x1b[1mSave\x1b[8mX');
+	await using terminal = await createEmulator({ viewport: { columns: 12, rows: 1 } });
+	terminal.write('Save\x1b[1mSave\x1b[8mX');
 	const row = terminal.screen.getBy(regionLocator({ column: 0, row: 0, width: 9, height: 1 }));
 	expect(terminalMatchers.toHaveTextStyle.call({}, row, 'Save', { bold: true }).pass).toBe(true);
 	const hidden = terminalMatchers.toHaveStyle.call({}, row, { invisible: false });

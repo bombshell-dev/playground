@@ -1,5 +1,10 @@
+import type { Operation } from 'effection';
 import { createRunnerMatchers, type RunnerAssertions } from '../src/runner-matchers.ts';
 import {
+	createTerminal,
+	pty,
+	streams,
+	type Pty,
 	defineMatchers,
 	defineLocator,
 	defineScreenLocator,
@@ -16,6 +21,14 @@ declare const native: EffectionTerminal;
 const cursor = defineScreenLocator('cursor cell', (screen) => [
 	{ ...screen.cursor, width: 1, height: 1 },
 ]);
+declare const pair: Pty;
+void createTerminal({ transport: streams() });
+void createTerminal({ transport: pty() });
+void createTerminal({ pty: pair });
+// @ts-expect-error An existing PTY already selects the transport.
+void createTerminal({ pty: pair, transport: streams() });
+// @ts-expect-error A transport must be constructed before passing it to a terminal.
+void createTerminal({ transport: pty });
 declare const local: InProcessTerminal;
 declare const launched: Terminal;
 ui.screen.getBy(cursor).cursor();

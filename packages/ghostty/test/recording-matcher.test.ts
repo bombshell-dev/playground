@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import {
 	createRecorder,
 	createTerminal,
+	streams,
 	parseRecording,
 	replayTrace,
 	withTerminal,
@@ -85,6 +86,7 @@ test.runIf(process.env.GHOSTWRIGHT_NATIVE === '1')(
 	async () => {
 		const recorder = createRecorder();
 		await using terminal = await createTerminal({
+			transport: streams(),
 			viewport: { columns: 8, rows: 2 },
 			extensions: [recorder],
 		});
@@ -106,6 +108,7 @@ test.runIf(process.env.GHOSTWRIGHT_NATIVE === '1')(
 	'the viewer renders the selected draws at 2× with preceding setup and a resize',
 	async () => {
 		await using terminal = await createTerminal({
+			transport: streams(),
 			viewport: { columns: 8, rows: 2 },
 			renderer: ghostty({ pointer: true }),
 		});

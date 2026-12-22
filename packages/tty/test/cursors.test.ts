@@ -58,6 +58,7 @@ test('moving within one target keeps its shape until quitting resets it', async 
 	terminal.run(demo.run);
 	await screen.findByText('Link');
 
+	expect(appIO.input.isRaw).toBe(true);
 	const link = element(demo.frame, 'link');
 	await mouse.hover(link);
 	await waitFor(() => expect(screen.current().pointer.shape).toBe('pointer'));
@@ -66,6 +67,7 @@ test('moving within one target keeps its shape until quitting resets it', async 
 	await keyboard.press('q');
 
 	await waitFor(() => expect(screen.current().pointer.shape).toBe('default'));
+	expect(appIO.input.isRaw).toBe(false);
 	// Only the wire can tell us whether TTY sent a redundant request.
 	const output = new TextDecoder().decode(screen.rawOutput());
 	const requests = output.split('\x1b]22;').length - 1;

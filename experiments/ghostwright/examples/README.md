@@ -2,13 +2,16 @@
 
 Every example imports Ghostwright through its public entry points. From a [built checkout](../CONTRIBUTING.md), run one file with Bun or run all examples with `pnpm test:examples`.
 
-## Start with streams
+## Run the same picker with streams and a PTY
 
 ```sh
 bun test examples/in-process/theme.test.ts
 ```
 
-The [theme picker](in-process/theme.ts) accepts ordinary Node streams. Its [test](in-process/theme.test.ts) follows the highlight across three rows, confirms the selection, and reads the result.
+The [theme picker](in-process/theme.ts) accepts ordinary Node streams. Its
+[test](in-process/theme.test.ts) runs once with isolated streams and once
+with a private PTY. Both runs check the selection before Enter. The PTY
+case needs the local host on Linux or macOS. Use only `streams()` on Windows.
 
 ## Capture an interaction
 
@@ -42,7 +45,7 @@ bidirectional protocol exchange. The log contains the full image because the tes
 opts into `input: 'bytes'`. Use synthetic data when saving input. Application
 output and separate PTY traces can also contain secrets.
 
-The paste and drop examples require a local PTY host on Linux or macOS.
+The picker, paste and drop examples require a local PTY host on Linux or macOS.
 The [drop driver](capture/kitty/drop.ts) plays the terminal side of
 [Kitty's OSC 72 protocol](https://sw.kovidgoyal.net/kitty/dnd-protocol/) against
 a [small receiver](capture/kitty/receiver.ts). The fixture is a

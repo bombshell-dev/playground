@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { locator } from '../src/extension.ts';
-import { createTerminal, type Observation } from 'ghostwright';
+import { createEmulator, type Observation } from 'ghostwright';
 import type { ClackFrame } from '../src/protocol.ts';
 
 const description: ClackFrame = {
@@ -38,8 +38,8 @@ const description: ClackFrame = {
 test('queries are immutable, pure, ordered, and work against historical descriptions', async () => {
 	const name = locator('form[label="delivery"] > input[label="name"]');
 	expect(Object.isFrozen(name)).toBe(true);
-	await using terminal = await createTerminal();
-	terminal.appIO.output.write('Ryan      Main St');
+	await using terminal = await createEmulator();
+	terminal.write('Ryan      Main St');
 	const screen = terminal.screen.current();
 	const initial: Observation = {
 		kind: 'screen',

@@ -1,3 +1,5 @@
+import type { Pty } from './pty/local.ts';
+import type { TerminalTransport } from './terminal/in-process.ts';
 import type { RecordingRenderer } from './tracing/recording.ts';
 import type { KeyboardMiddleware } from './operations.ts';
 import type { pointerShapes } from './terminal/pointer.ts';
@@ -117,8 +119,8 @@ export interface TerminalLaunchOptions {
 	/** Install session observers or OSC description decoders. */
 	extensions?: readonly TerminalExtensionDefinition[];
 }
-/** Options shared by terminals that connect directly to an application's streams. */
-export type TerminalOptions = Pick<
+/** Display and recording options for an output-only emulator. */
+export type EmulatorOptions = Pick<
 	TerminalLaunchOptions,
 	| 'viewport'
 	| 'backend'
@@ -129,8 +131,22 @@ export type TerminalOptions = Pick<
 	| 'history'
 	| 'graphics'
 	| 'extensions'
-	| 'keyboardMiddleware'
 >;
+/** Connect a local application through streams or a private PTY. */
+export type TerminalOptions = EmulatorOptions &
+	Pick<TerminalLaunchOptions, 'keyboardMiddleware'> &
+	(
+		| {
+				/** Defaults to pty(). Pass streams() to run without a native host. */
+				transport?: TerminalTransport;
+				pty?: never;
+		  }
+		| {
+				/** Attach an existing private PTY and inherit its viewport. */
+				pty?: Pty;
+				transport?: never;
+		  }
+	);
 /** Zero-based terminal coordinates measured in cells. */
 export interface Point {
 	column: number;

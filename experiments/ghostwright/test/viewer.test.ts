@@ -1,7 +1,9 @@
 import { expect, test } from 'bun:test';
 import {
 	createRecorder,
+	createEmulator,
 	createTerminal,
+	streams,
 	failedCapture,
 	type Recording,
 	type RecordingRenderer,
@@ -10,12 +12,12 @@ import { presentationFrames, render, renderRecordingHtml } from '../src/viewer.t
 
 test('viewer keeps duplicate draws, conceals hidden cells and embeds only inert data', async () => {
 	const recorder = createRecorder();
-	await using terminal = await createTerminal({
+	await using terminal = await createEmulator({
 		viewport: { columns: 5, rows: 2 },
 		extensions: [recorder],
 	});
 	recorder.markFrame(0);
-	terminal.appIO.output.write('\x1b[31m界\x1b[8mX');
+	terminal.write('\x1b[31m界\x1b[8mX');
 	recorder.markFrame(0);
 	recorder.markFrame(125);
 	const title = '</script><script>alert(1)</script>';
@@ -32,9 +34,9 @@ test('viewer keeps duplicate draws, conceals hidden cells and embeds only inert 
 
 test('a recording without marks uses the capture timestamps', async () => {
 	const recorder = createRecorder();
-	await using terminal = await createTerminal({ extensions: [recorder] });
+	await using terminal = await createEmulator({ extensions: [recorder] });
 	await expect(renderRecordingHtml(recorder.snapshot())).rejects.toThrow('at least one frame');
-	terminal.appIO.output.write('before');
+	terminal.write('before');
 	await terminal.resize({ columns: 20, rows: 2 });
 	const recording = recorder.snapshot();
 	expect(presentationFrames(recording)).toEqual(
@@ -47,6 +49,7 @@ test('a recording without marks uses the capture timestamps', async () => {
 test('render uses the terminal default only at export and passes it display data alone', async () => {
 	const calls: Recording[] = [];
 	await using terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 8, rows: 2 },
 		renderer: async (recording) => {
 			calls.push(recording);
@@ -75,7 +78,7 @@ test('render uses the terminal default only at export and passes it display data
 test('a failed capture retains the renderer without running it during failure handling', async () => {
 	const error = new TypeError('Missing confirmation');
 	const renderer: RecordingRenderer = async () => ({ images: [] });
-	await using terminal = await createTerminal({ renderer });
+	await using terminal = await createEmulator({ renderer });
 	await expect(
 		terminal.capture(() => {
 			throw error;
@@ -99,7 +102,10 @@ function viewerData(html: string): {
 }
 
 test('keyboard markers follow draws even when timestamps and display events repeat', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 10, rows: 1 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 10, rows: 1 },
+	});
 	const clip = await terminal.capture(async ({ frame }) => {
 		await frame(0, () => terminal.appIO.output.write('Ready'));
 		await frame(0, ({ keyboard }) => keyboard.press('Shift+Tab'));
@@ -116,7 +122,10 @@ test('keyboard markers follow draws even when timestamps and display events repe
 });
 
 test('unmarked input follows display order and never exposes typed or pasted bytes', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 10, rows: 1 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 10, rows: 1 },
+	});
 	terminal.appIO.output.write('Setup');
 	const clip = await terminal.capture({ input: 'bytes' }, async ({ keyboard }) => {
 		await keyboard.press('Enter');

@@ -1,4 +1,4 @@
-import { createRecorder, createTerminal, type InProcessTerminal } from 'ghostwright';
+import { createRecorder, createTerminal, streams, type InProcessTerminal } from 'ghostwright';
 import { expect, test } from 'vitest';
 // oxlint-disable-next-line import/no-unassigned-import -- Install the screenshot matcher on Vitest's expect.
 import '../src/vitest.ts';
@@ -8,6 +8,7 @@ const center = { column: 4, row: 1 };
 
 async function canvas(): Promise<InProcessTerminal> {
 	const terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 9, rows: 3 },
 		extensions: [createRecorder()],
 	});

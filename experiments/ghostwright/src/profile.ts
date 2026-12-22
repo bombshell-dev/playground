@@ -112,7 +112,7 @@ export function target(os = process.platform, arch = process.arch): string {
 }
 /** Resolve and validate all required runtime assets. */
 export async function resolveAssets(
-	_options: TerminalLaunchOptions,
+	_options?: TerminalLaunchOptions,
 ): Promise<{ root: string; host: string; terminfo: string; wasm: string }> {
 	const terminfoPath =
 		process.platform === 'darwin' ? 'terminfo/78/xterm-ghostty' : 'terminfo/x/xterm-ghostty';

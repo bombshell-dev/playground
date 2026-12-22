@@ -1,12 +1,15 @@
 import { close, createTerm, fixed, grow, open, text } from '@bomb.sh/tty';
-import { createTerminal, type RegionInspection } from 'ghostwright';
+import { createTerminal, streams, type RegionInspection } from 'ghostwright';
 import { expect, test } from 'vitest';
 
 const docs = 'https://example.com/docs';
 const guide = 'https://example.com/guide';
 
 test('changing only the URL updates the link, and plain text clears it', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 2 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 12, rows: 2 },
+	});
 	const { appIO, screen } = terminal;
 	const tty = await createTerm({ width: 12, height: 2 });
 
@@ -31,7 +34,10 @@ test('changing only the URL updates the link, and plain text clears it', async (
 });
 
 test('adjacent labels lead to different destinations', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 16, rows: 2 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 16, rows: 2 },
+	});
 	const { appIO, screen } = terminal;
 	const tty = await createTerm({ width: 16, height: 2 });
 
@@ -48,7 +54,10 @@ test('adjacent labels lead to different destinations', async () => {
 });
 
 test('a link wraps onto two rows when the terminal narrows', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 3 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 12, rows: 3 },
+	});
 	const { appIO, screen } = terminal;
 	const tty = await createTerm({ width: 12, height: 3 });
 	const instructions = [
@@ -75,7 +84,10 @@ test('a link wraps onto two rows when the terminal narrows', async () => {
 });
 
 test('clipping a link leaves the next cell unlinked', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 8, rows: 2 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 8, rows: 2 },
+	});
 	const { appIO, screen } = terminal;
 	const tty = await createTerm({ width: 8, height: 2 });
 
@@ -91,7 +103,10 @@ test('clipping a link leaves the next cell unlinked', async () => {
 });
 
 test('a plain overlay covers part of a link until the overlay closes', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 2 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 12, rows: 2 },
+	});
 	const { appIO, screen } = terminal;
 	const tty = await createTerm({ width: 12, height: 2 });
 	const link = text('read docs', { href: docs });

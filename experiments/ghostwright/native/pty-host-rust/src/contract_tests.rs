@@ -1,4 +1,4 @@
-use crate::protocol::{decode_signal, decode_spawn, Protocol, HEADER_SIZE};
+use crate::protocol::{decode_signal, decode_spawn, kind, Protocol, HEADER_SIZE};
 
 fn frame(payload: &[u8]) -> Vec<u8> {
     let mut frame = vec![0; HEADER_SIZE];
@@ -29,9 +29,12 @@ fn framing_accepts_every_split_and_rejects_repeated_sequence() {
 fn oversized_write_fails_from_header_alone() {
     let mut bytes = frame(b"");
     bytes[16..20].copy_from_slice(&65537u32.to_le_bytes());
-    let mut protocol = Protocol::new();
-    protocol.append(&bytes);
-    assert!(protocol.next_frame().is_err());
+    for command in [kind::WRITE, kind::APP_WRITE] {
+        bytes[6..8].copy_from_slice(&command.to_le_bytes());
+        let mut protocol = Protocol::new();
+        protocol.append(&bytes);
+        assert!(protocol.next_frame().is_err());
+    }
 }
 
 #[test]
@@ -70,4 +73,28 @@ fn invalid_signal_target_and_trailing_data_fail() {
 fn malformed_spawn_is_rejected() {
     assert!(decode_spawn(&[]).is_err());
     assert!(decode_spawn(&[0xa0]).is_err());
+}
+
+#[test]
+fn flush_waits_for_output_capacity() {
+    let mut host = crate::Host::new();
+    let pair = crate::pty::open(Default::default()).unwrap();
+    host.session.adopt(pair.master).unwrap();
+    host.local = Some(crate::local::Local::new(pair.slave).unwrap());
+    let chunk = vec![0; crate::protocol::RAW_LIMIT];
+    while host.protocol.can_read_pty() {
+        host.protocol.output(&chunk).unwrap();
+    }
+    host.command(crate::protocol::Frame {
+        kind: kind::FLUSH,
+        sequence: 7,
+        payload: vec![],
+    })
+    .unwrap();
+    assert_eq!(host.flushes, [7]);
+
+    host.protocol = Protocol::new();
+    host.drain_output().unwrap();
+    assert!(host.flushes.is_empty());
+    assert!(host.protocol.has_output());
 }

@@ -1,6 +1,6 @@
 import { createInterface } from 'node:readline/promises';
 import { test } from 'node:test';
-import { createTerminal } from 'ghostwright';
+import { createTerminal, streams } from 'ghostwright';
 
 async function greet({ input, output }) {
 	const prompt = createInterface({ input, output });
@@ -13,7 +13,8 @@ async function greet({ input, output }) {
 }
 
 test('greet the person at the keyboard', async () => {
-	await using terminal = await createTerminal();
+	const transport = process.platform === 'win32' ? streams() : undefined;
+	await using terminal = await createTerminal({ transport });
 	const { appIO, screen, keyboard } = terminal;
 	terminal.run(() => greet(appIO));
 

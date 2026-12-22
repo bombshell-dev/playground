@@ -1,9 +1,9 @@
 import type { Readable } from 'node:stream';
 import type { Input, InputEvent, RenderOptions } from '@bomb.sh/tty';
 
-// A single read can contain both a press and a release. Render them in order.
+/** Read pointer events in order, including a press and release in the same chunk. */
 export async function* readPointers(
-	input: Readable,
+	input: Readable & { isRaw?: boolean; setRawMode?(raw: boolean): unknown },
 	parser: Input,
 ): AsyncGenerator<NonNullable<RenderOptions['pointer']>> {
 	let down = false;
@@ -18,6 +18,8 @@ export async function* readPointers(
 		return events;
 	}
 
+	const wasRaw = input.isRaw ?? false;
+	input.setRawMode?.(true);
 	try {
 		for await (const bytes of input.iterator({ destroyOnReturn: false })) {
 			for (const event of scan(bytes)) {
@@ -32,5 +34,6 @@ export async function* readPointers(
 		}
 	} finally {
 		clearTimeout(timeout);
+		input.setRawMode?.(wasRaw);
 	}
 }

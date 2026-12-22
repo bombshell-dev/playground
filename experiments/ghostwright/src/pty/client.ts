@@ -21,6 +21,7 @@ import {
 } from './protocol.ts';
 
 export interface SidecarEvents {
+	appInput: (data: Uint8Array) => void;
 	output: (data: Uint8Array, sequence: number) => void;
 	exit: (value: { exitCode: number | null; signal: string | null }) => void;
 	eof: () => void;
@@ -44,6 +45,7 @@ export class SidecarClient {
 		}
 	>();
 	#listeners: { [K in Key]: Set<SidecarEvents[K]> } = {
+		appInput: new Set(),
 		output: new Set(),
 		exit: new Set(),
 		eof: new Set(),
@@ -112,6 +114,10 @@ export class SidecarClient {
 			}
 	}
 	#frame(f: Frame): void {
+		if (f.kind === FrameKind.APP_INPUT) {
+			this.#emit('appInput', f.payload);
+			return;
+		}
 		if (f.kind === FrameKind.OUTPUT) {
 			this.#emit('output', f.payload, f.sequence);
 			return;
@@ -276,7 +282,6 @@ export class SidecarClient {
 		}
 	}
 	forceKill(): void {
-		this.#closed = true;
-		this.#child.kill('SIGKILL');
+		this.#fail(new SidecarExitedError('PTY host stopped during cleanup'));
 	}
 }

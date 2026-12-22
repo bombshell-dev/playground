@@ -1,9 +1,9 @@
 import { createInput, mouseTracking } from '@bomb.sh/tty';
-import { createTerminal } from 'ghostwright';
+import { createTerminal, streams } from 'ghostwright';
 import { expect, test } from 'vitest';
 
 test('Ctrl+Up arrives as one modified arrow key', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { keyboard, appIO } = terminal;
 	const input = await createInput();
 
@@ -15,7 +15,7 @@ test('Ctrl+Up arrives as one modified arrow key', async () => {
 });
 
 test('mouse tracking reports both halves of a click at the same cell', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { mouse, appIO } = terminal;
 	const input = await createInput();
 	const point = { column: 2, row: 1 };
@@ -33,7 +33,7 @@ test('mouse tracking reports both halves of a click at the same cell', async () 
 });
 
 test('scrolling up two rows sends two wheel ticks', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { mouse, appIO } = terminal;
 	const input = await createInput();
 	appIO.output.write(mouseTracking().apply);

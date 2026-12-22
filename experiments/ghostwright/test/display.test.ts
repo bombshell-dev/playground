@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
 	createTerminal,
+	streams,
 	launchTerminal,
 	textLocator,
 	type TerminalExtensionDefinition,
@@ -11,6 +12,7 @@ test('output observers see independent bytes before frames, even without a visib
 	const events: string[] = [];
 	let detach: () => void;
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'mutator',
@@ -37,6 +39,7 @@ test('output observers see independent bytes before frames, even without a visib
 test('a display receives OSC 8 but never a registered extension’s private description', async () => {
 	const output: Uint8Array[] = [];
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'metadata',
@@ -61,6 +64,7 @@ test('a display receives OSC 8 but never a registered extension’s private desc
 test('hover reports the resolved cell once with and without mouse tracking', async () => {
 	const actions: TerminalInteraction[] = [];
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [observe(actions)],
 	});
 	const { appIO, mouse } = terminal;

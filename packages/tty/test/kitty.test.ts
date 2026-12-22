@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { close, createTerm, grow, open, text } from '@bomb.sh/tty';
-import { createRecorder, createTerminal, textLocator } from 'ghostwright';
+import { createRecorder, createTerminal, streams, textLocator } from 'ghostwright';
 import { expect, test } from 'vitest';
 import { screenshot } from './kitty/index.ts';
 
@@ -11,6 +11,7 @@ const native = test.runIf(process.env.GHOSTWRIGHT_KITTY === '1');
 native('Kitty previews the URL under the pointer', { timeout: 30000 }, async () => {
 	const recorder = createRecorder();
 	await using terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 40, rows: 5 },
 		extensions: [recorder],
 	});
@@ -44,6 +45,7 @@ native(
 	async () => {
 		const recorder = createRecorder();
 		await using terminal = await createTerminal({
+			transport: streams(),
 			viewport: { columns: 60, rows: 6 },
 			extensions: [recorder],
 		});

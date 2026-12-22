@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
 	createTerminal,
+	streams,
 	textHasStyle,
 	defineLocator,
 	launchTerminal,
@@ -179,7 +180,10 @@ test('text recipes retain cell geometry for wide characters and exact matching',
 });
 
 test('query failures identify filters, duplicate positions and the last visible rows', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 48, rows: 24 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 48, rows: 24 },
+	});
 	const { appIO, screen } = terminal;
 	appIO.output.write('Choose\r\n' + 'Open '.repeat(7));
 	expect(() => screen.getByText('Open')).toThrow(
@@ -205,7 +209,7 @@ test('query failures identify filters, duplicate positions and the last visible 
 });
 
 test('style assertions and text queries both require the entire wide cell', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	terminal.appIO.output.write('\x1b[1m界\x1b[0m');
 	const style = { bold: true };
 	for (const width of [1, 2]) {
@@ -218,6 +222,7 @@ test('style assertions and text queries both require the entire wide cell', asyn
 
 test('failed queries, mouse actions, captures and revision waits show the same screen', async () => {
 	await using terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 12, rows: 2 },
 		assertionTimeoutMs: 30,
 	});
