@@ -20,6 +20,20 @@ import type { Observation } from '../src/observations.ts';
 const bytes = (text: string): Uint8Array => new TextEncoder().encode(text);
 const options = { viewport: normalizeViewport({ columns: 20, rows: 4 }) };
 
+test('the Ghostty backend rejects zero-pixel cells before changing its grid', async () => {
+	const viewport = { columns: 12, rows: 7, widthPixels: 11, heightPixels: 133 };
+	await expect(
+		Promise.resolve(run(() => createGhosttyBackend({ viewport }))),
+	).rejects.toMatchObject({
+		code: 'GW_COORDINATE_RANGE',
+	});
+	await run(function* () {
+		const backend = yield* createGhosttyBackend(options);
+		expect(() => backend.resize(viewport)).toThrow('Invalid pixel viewport');
+		expect(backend.snapshot().viewport).toEqual(options.viewport);
+	});
+});
+
 test('scoped backends isolate state, return effects, and reject escaped use after release', async () => {
 	let escaped!: TerminalBackend;
 	await run(function* () {

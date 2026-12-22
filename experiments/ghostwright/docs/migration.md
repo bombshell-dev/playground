@@ -66,3 +66,18 @@ after writing output or sending input.
 - For process exit or signals, use `launchTerminal()`.
 
 [Try the theme picker](../examples/in-process/theme.test.ts) or [register terminal matchers](test-runners.md) with Jest or Vitest.
+
+## Choose a grid or a pixel area
+
+If a viewport specifies both a grid and total pixels, choose which one
+to keep fixed. For 80 columns and 24 rows in 720×456 pixels, either form
+gives the same result.
+
+```ts
+const grid = { columns: 80, rows: 24, cellWidth: 9, cellHeight: 19 };
+const area = { widthPixels: 720, heightPixels: 456, cellWidth: 9, cellHeight: 19 };
+```
+
+Larger cells grow the window for `grid` and fit fewer columns and rows
+in `area`. Existing grid-only calls still work. Snapshots and recordings
+contain both dimensions. Use `ResolvedViewport` for that data.

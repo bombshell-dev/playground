@@ -4,14 +4,14 @@ import { RegisteredOscStream } from '../terminal/extensions.ts';
 import type {
 	PointerInteraction,
 	TerminalExtensionDefinition,
-	Viewport,
+	ResolvedViewport,
 	OscRegistration,
 } from '../types.ts';
 import { RecordingLog, maxEvents, type Recording } from './recording.ts';
 
 type DisplayEvent =
 	| { kind: 'output'; bytes: Uint8Array }
-	| { kind: 'resize'; viewport: Viewport }
+	| { kind: 'resize'; viewport: ResolvedViewport }
 	| PointerInteraction;
 
 /** Index the session's existing raw buffers. Encode only when a clip is requested. */
@@ -23,7 +23,7 @@ export class DisplayHistory {
 	constructor(
 		private readonly options: {
 			backend: BackendIdentity;
-			viewport: Viewport;
+			viewport: ResolvedViewport;
 			extensions: readonly TerminalExtensionDefinition[];
 		},
 	) {

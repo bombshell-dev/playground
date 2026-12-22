@@ -132,7 +132,7 @@ test('live and replayed revisions agree on resize, repaint and metadata changes'
 				process.stdout.write('\x1b[?1049hREADY');
 			`,
 				],
-				viewport: { columns: 80, rows: 10 },
+				viewport: { widthPixels: 720, heightPixels: 190, cellWidth: 9, cellHeight: 19 },
 				trace: { policy: 'on', directory },
 			},
 			async (terminal) => {
@@ -155,8 +155,17 @@ test('live and replayed revisions agree on resize, repaint and metadata changes'
 			},
 		);
 		const [artifact] = await readdir(directory);
+		const metadata = JSON.parse(await readFile(join(directory, artifact, 'metadata.json'), 'utf8'));
+		expect(metadata.profile).toMatchObject({ cellWidth: 9, cellHeight: 19 });
 		const replay = await replayTrace(join(directory, artifact));
-		expect(replay.finalSnapshot.viewport).toMatchObject({ columns: 36, rows: 4 });
+		expect(replay.finalSnapshot.viewport).toEqual({
+			columns: 36,
+			rows: 4,
+			cellWidth: 9,
+			cellHeight: 19,
+			widthPixels: 324,
+			heightPixels: 76,
+		});
 		expect(replay.finalSnapshot.lines.map((line) => line.text).join('\n')).toBe(expected.text);
 		expect(replay.finalSnapshot.title).toBe('Complete');
 		expect(expected.revisions.at(-1)).toMatchObject({ changedRows: [], visualChange: false });

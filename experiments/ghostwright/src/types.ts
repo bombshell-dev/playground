@@ -4,12 +4,33 @@ import type { KeyboardMiddleware } from './operations.ts';
 import type { pointerShapes } from './terminal/pointer.ts';
 import type { BackendIdentity, CreateBackend } from './backend.ts';
 
-export interface Viewport {
+interface Grid {
 	columns: number;
 	rows: number;
-	widthPixels?: number;
-	heightPixels?: number;
 }
+
+interface PixelArea {
+	widthPixels: number;
+	heightPixels: number;
+}
+
+interface CellMetrics {
+	/** Whole pixels per column. Defaults to 10 and persists across resizes. */
+	cellWidth?: number;
+	/** Whole pixels per row. Defaults to 20 and persists across resizes. */
+	cellHeight?: number;
+}
+
+/** Choose a grid or a pixel area. Only complete cells fit in a pixel area. */
+export type Viewport = CellMetrics &
+	(
+		| (Grid & { widthPixels?: never; heightPixels?: never })
+		| (PixelArea & { columns?: never; rows?: never })
+	);
+
+/** The PTY window and its grid. Older recordings omit cell metrics. */
+export interface ResolvedViewport extends Grid, PixelArea, CellMetrics {}
+
 export interface CleanupOptions {
 	hangupGraceMs?: number;
 	terminateGraceMs?: number;
@@ -71,7 +92,7 @@ export type PointerInteraction = Point &
 export type TerminalInteraction =
 	| { kind: 'press'; key: KeyName | KeyPress }
 	| { kind: 'type' | 'paste'; text: string }
-	| { kind: 'resize'; columns: number; rows: number }
+	| ({ kind: 'resize' } & ResolvedViewport)
 	| PointerInteraction
 	| { kind: 'write'; bytes: number; base64?: string; redacted: boolean };
 
@@ -334,7 +355,7 @@ export interface ScreenSnapshot extends BackendScreen {
 }
 /** Terminal state before the owning session or replay assigns revision timing. */
 export interface BackendScreen {
-	viewport: Required<Viewport>;
+	viewport: ResolvedViewport;
 	activeBuffer: 'primary' | 'alternate';
 	/** Renderer-ready Kitty state for the active screen only. */
 	graphics: KittyGraphicsSnapshot;

@@ -2,11 +2,9 @@ import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { resolveAssets } from '../profile.ts';
 import { Output, type AppIO } from '../terminal/in-process.ts';
-import type { Viewport } from '../types.ts';
+import type { ResolvedViewport } from '../types.ts';
 import { SidecarClient } from './client.ts';
 import { FrameKind, RAW_LIMIT } from './protocol.ts';
-
-type Size = Required<Viewport>;
 
 async function writeOutput(host: SidecarClient, chunk: Buffer): Promise<void> {
 	for (let offset = 0; offset < chunk.length; offset += RAW_LIMIT)
@@ -16,13 +14,13 @@ async function writeOutput(host: SidecarClient, chunk: Buffer): Promise<void> {
 /** One private PTY. The native host owns both descriptors for its entire lifetime. */
 export class Pty {
 	readonly input: AppIO['input'];
-	readonly output: Output;
+	readonly output: Output & ResolvedViewport;
 	readonly #host: SidecarClient;
 	readonly stopInput: () => void;
 	#mode?: Promise<void>;
 	#writing?: Promise<void>;
 
-	constructor(host: SidecarClient, size: Size) {
+	constructor(host: SidecarClient, size: ResolvedViewport) {
 		this.#host = host;
 		const input: AppIO['input'] = Object.assign(
 			new Readable({
@@ -67,11 +65,8 @@ export class Pty {
 		await this.#host.write(bytes, signal);
 	}
 
-	async resize(size: Size): Promise<void> {
+	async resize(size: ResolvedViewport): Promise<void> {
 		await this.#host.resize(size);
-		const changed = this.output.columns !== size.columns || this.output.rows !== size.rows;
-		Object.assign(this.output, size);
-		if (changed) this.output.emit('resize');
 	}
 
 	async flush(): Promise<void> {
@@ -105,7 +100,7 @@ export class Pty {
 }
 
 /** Open the terminal's private PTY after the emulator is ready. */
-export async function openPty(size: Size): Promise<Pty> {
+export async function openPty(size: ResolvedViewport): Promise<Pty> {
 	const assets = await resolveAssets();
 	const host = await SidecarClient.start(assets.host);
 	try {

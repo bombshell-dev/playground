@@ -137,6 +137,39 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 		assert.equal(output.columns, 30);
 	});
 
+	test('a viewport cannot mix a grid with a pixel area', async () => {
+		const grid = { columns: 12, rows: 7 };
+		await assert.rejects(
+			createTerminal({ viewport: { ...grid, widthPixels: 120, heightPixels: 140 } }),
+			{ code: 'GW_INVALID_OPTIONS' },
+		);
+		await using terminal = await createTerminal({ viewport: grid });
+		await assert.rejects(terminal.resize({ ...grid, widthPixels: 108 }), {
+			code: 'GW_INVALID_OPTIONS',
+		});
+		assert.deepEqual(terminal.appIO.output.getWindowSize(), [12, 7]);
+	});
+
+	test('the app can probe cell and text area sizes again after a pixel-only resize', async () => {
+		const grid = { columns: 12, rows: 7 };
+		await using t = await createTerminal({
+			viewport: { ...grid, cellWidth: 9, cellHeight: 19 },
+		});
+		const { input, output } = t.appIO;
+		input.setRawMode(true);
+		let replies = '';
+		input.on('data', (bytes) => (replies += bytes.toString()));
+		const probe = () => output.write('\x1b[16t\x1b[14t');
+
+		probe();
+		await t.waitFor(() => assert.equal(replies, '\x1b[6;19;9t\x1b[4;133;108t'));
+
+		replies = '';
+		output.once('resize', probe);
+		await t.resize({ widthPixels: 144, heightPixels: 126, cellWidth: 12, cellHeight: 18 });
+		await t.waitFor(() => assert.equal(replies, '\x1b[6;18;12t\x1b[4;126;144t'));
+	});
+
 	test('the application can restore the screen during close, even after a large write', async () => {
 		await using t = await createTerminal({ viewport });
 		const { output, signal } = t.appIO;

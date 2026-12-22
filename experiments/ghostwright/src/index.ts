@@ -139,5 +139,6 @@ export type {
 	TraceOptions,
 	TracePolicy,
 	TraceableInputOptions,
+	ResolvedViewport,
 	Viewport,
 } from './types.ts';
