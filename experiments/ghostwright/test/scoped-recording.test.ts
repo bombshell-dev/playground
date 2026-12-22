@@ -13,6 +13,7 @@ import {
 	textLocator,
 	withTerminal as withAsyncTerminal,
 	createTerminal,
+	streams,
 	parseRecording,
 	replayRecording,
 	type Frame,
@@ -23,7 +24,7 @@ import { renderRecordingHtml } from '../src/viewer.ts';
 
 test('a clip replays earlier output but presents only the chosen draws', async () => {
 	const recorder = createRecorder();
-	await using terminal = await createTerminal({ extensions: [recorder] });
+	await using terminal = await createTerminal({ transport: streams(), extensions: [recorder] });
 	const { output } = terminal.appIO;
 	output.write('setup only\r\x1b[2K');
 	output.write('Total: \x1b[31m');
@@ -56,7 +57,7 @@ test('a clip replays earlier output but presents only the chosen draws', async (
 });
 
 test('nested scopes share terminal state and keep separate timelines', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { output } = terminal.appIO;
 	const outer = await terminal.capture(async ({ capture, frame }) => {
 		await frame(0, () => output.write('A'));
@@ -78,7 +79,7 @@ test('nested scopes share terminal state and keep separate timelines', async () 
 });
 
 test('without frame calls use the event clock, including an idle scope', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { output } = terminal.appIO;
 	output.write('A');
 	const idle = await terminal.capture(() => {});
@@ -95,7 +96,7 @@ test('without frame calls use the event clock, including an idle scope', async (
 
 test('failed scopes release the child and keep session evidence', async () => {
 	const recorder = createRecorder();
-	await using terminal = await createTerminal({ extensions: [recorder] });
+	await using terminal = await createTerminal({ transport: streams(), extensions: [recorder] });
 	let escaped!: Frame;
 	let child!: AbortSignal;
 	await expect(
@@ -113,7 +114,7 @@ test('failed scopes release the child and keep session evidence', async () => {
 });
 
 test('evicted history and invalid draw boundaries fail before running the action', async () => {
-	await using plain = await createTerminal({ history: { maxRawBytes: 1 } });
+	await using plain = await createTerminal({ transport: streams(), history: { maxRawBytes: 1 } });
 	plain.appIO.output.write('lost');
 	let draws = 0;
 	await expect(
@@ -121,7 +122,7 @@ test('evicted history and invalid draw boundaries fail before running the action
 			draws++;
 		}),
 	).rejects.toThrow('reconstruct');
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	await expect(
 		t.capture(async ({ frame }) => {
 			await frame(10, () => {});
@@ -168,7 +169,7 @@ test('Effection waits for the visible result of a PTY action before marking the 
 
 test('a failed draw leaves the parent usable and never advances the timeline', async () => {
 	const recorder = createRecorder();
-	await using t = await createTerminal({ extensions: [recorder] });
+	await using t = await createTerminal({ transport: streams(), extensions: [recorder] });
 	let signal!: AbortSignal;
 	const clip = await t.capture(async (child) => {
 		signal = child.signal;
@@ -185,7 +186,7 @@ test('a failed draw leaves the parent usable and never advances the timeline', a
 });
 
 test('an active draw owns its boundary until it finishes', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const clip = await t.capture(async ({ frame }) => {
 		await frame(0, async () => {
 			await expect(frame(5, () => {})).rejects.toThrow('Finish the previous frame');
@@ -211,7 +212,7 @@ test('a reusable action produces a value with or without recording', async () =>
 		return yield* frame(125, save);
 	});
 	for (const label of ['Ready', 'Start']) {
-		await using t = await createTerminal();
+		await using t = await createTerminal({ transport: streams() });
 		const { input, output } = t.appIO;
 		output.write(label);
 		input.on('data', () => {
@@ -233,6 +234,7 @@ test('a reusable action produces a value with or without recording', async () =>
 test('automatic recording filters split descriptions, replays resize and hover and leaves typed input out', async () => {
 	let decodes = 0;
 	await using t = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'private',
@@ -276,7 +278,7 @@ test('automatic recording filters split descriptions, replays resize and hover a
 
 test('an assertion in the failed frame retains the exact screen and original error', async () => {
 	const failure = Object.freeze(new TerminalAssertionError('unexpected color'));
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const { output } = t.appIO;
 	output.write('before\r\x1b[2K');
 	const task = t.capture(async ({ frame }) => {
@@ -335,7 +337,7 @@ test('failure traces include the innermost scoped recording', async () => {
 
 test('a later scope can throw the same error and produce fresh evidence', async () => {
 	const failure = new TerminalAssertionError('same assertion');
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	for (const time of [12, 34]) {
 		await expect(
 			t.capture(async ({ frame }) => {
@@ -350,7 +352,7 @@ test('a later scope can throw the same error and produce fresh evidence', async 
 
 test('expired recording evidence never replaces a thrown assertion', async () => {
 	const failure = new TerminalAssertionError('original assertion');
-	await using t = await createTerminal({ history: { maxRawBytes: 1 } });
+	await using t = await createTerminal({ transport: streams(), history: { maxRawBytes: 1 } });
 	await expect(
 		t.capture(() => {
 			t.appIO.output.write('too much');
@@ -365,7 +367,7 @@ test('the same save action returns a value and a shareable replay', async () => 
 		await keyboard.press('Enter');
 		return (await screen.findByText('Saved')).text();
 	}
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const { input, output } = t.appIO;
 	const erased = 'previously visible';
 	output.write(erased + '\r\x1b[2KReady');
@@ -422,7 +424,7 @@ test('failure trace persistence preserves a frozen exception', async () => {
 });
 
 test('a condition that never matches leaves a replay of the timeout', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const saved = textLocator('Saved').satisfies(textContains('Saved'));
 	const failure = await t
 		.capture({ until: saved, timeoutMs: 50 }, () => {

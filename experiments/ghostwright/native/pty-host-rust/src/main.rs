@@ -1,6 +1,8 @@
 #[cfg(test)]
 mod contract_tests;
+mod local;
 mod protocol;
+mod pty;
 mod session;
 
 use protocol::{decode_signal, decode_spawn, decode_viewport, kind, Protocol, RAW_LIMIT};
@@ -19,7 +21,9 @@ enum HostState {
 struct Host {
     protocol: Protocol,
     session: Session,
+    local: Option<local::Local>,
     state: HostState,
+    flushes: Vec<u32>,
 }
 
 impl Host {
@@ -27,7 +31,9 @@ impl Host {
         Self {
             protocol: Protocol::new(),
             session: Session::new(),
+            local: None,
             state: HostState::Initial,
+            flushes: Vec::new(),
         }
     }
 
@@ -36,6 +42,32 @@ impl Host {
             kind::HELLO if self.state == HostState::Initial => {
                 self.protocol.ready(frame.sequence)?;
                 self.state = HostState::Ready;
+            }
+            kind::OPEN if self.state == HostState::Ready => {
+                let pair = pty::open(decode_viewport(&frame.payload)?)?;
+                self.local = Some(local::Local::new(pair.slave)?);
+                self.session.adopt(pair.master)?;
+                self.protocol.ack(frame.sequence, kind::OPEN, None)?;
+                self.state = HostState::Running;
+            }
+            kind::APP_READ | kind::APP_WRITE | kind::SET_RAW if self.local.is_some() => {
+                self.local
+                    .as_mut()
+                    .unwrap()
+                    .command(frame, &mut self.protocol)?;
+            }
+            kind::FLUSH if self.local.is_some() => {
+                if self.flushes.len() >= 1024 {
+                    self.protocol.error(
+                        frame.sequence,
+                        "GW_BACKPRESSURE",
+                        "PTY flush queue limit exceeded",
+                        false,
+                    )?;
+                } else {
+                    self.flushes.push(frame.sequence);
+                    self.drain_output()?;
+                }
             }
             kind::SPAWN if self.state == HostState::Ready => {
                 let request = match decode_spawn(&frame.payload) {
@@ -87,7 +119,7 @@ impl Host {
                     }
                 }
             }
-            kind::SIGNAL if self.state == HostState::Running => {
+            kind::SIGNAL if self.state == HostState::Running && self.local.is_none() => {
                 match decode_signal(&frame.payload)
                     .map_err(|error| error.to_string())
                     .and_then(|request| {
@@ -124,6 +156,19 @@ impl Host {
             }
         }
         Ok(false)
+    }
+
+    fn drain_output(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        if self.protocol.can_read_pty() {
+            self.session.read_pty(&mut self.protocol)?;
+            // At the high-water mark read_pty stopped before reaching EAGAIN.
+            if self.protocol.can_read_pty() {
+                for sequence in self.flushes.drain(..) {
+                    self.protocol.ack(sequence, kind::FLUSH, None)?;
+                }
+            }
+        }
+        Ok(())
     }
 
     fn read_control(&mut self) -> Result<bool, Box<dyn std::error::Error>> {
@@ -220,8 +265,17 @@ impl Host {
                     },
                     revents: 0,
                 },
+                self.local
+                    .as_ref()
+                    .map(|local| local.poll_fd(&self.protocol))
+                    .unwrap_or(nix::libc::pollfd {
+                        fd: -1,
+                        events: 0,
+                        revents: 0,
+                    }),
             ];
-            let result = unsafe { nix::libc::poll(descriptors.as_mut_ptr(), 3, 25) };
+            let result =
+                unsafe { nix::libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, 25) };
             if result < 0 {
                 let error = io::Error::last_os_error();
                 if error.raw_os_error() != Some(nix::libc::EINTR) {
@@ -234,10 +288,13 @@ impl Host {
             {
                 return Ok(());
             }
-            if self.protocol.can_read_pty()
-                && descriptors[1].revents & (nix::libc::POLLIN | nix::libc::POLLHUP) != 0
+            if !self.flushes.is_empty()
+                || descriptors[1].revents & (nix::libc::POLLIN | nix::libc::POLLHUP) != 0
             {
-                self.session.read_pty(&mut self.protocol)?;
+                self.drain_output()?;
+            }
+            if let Some(local) = &mut self.local {
+                local.pump(descriptors[3].revents, &mut self.protocol)?;
             }
             self.session.flush_writes(&mut self.protocol)?;
             self.session.tick(&mut self.protocol)?;

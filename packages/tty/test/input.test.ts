@@ -1,47 +1,99 @@
-import { createInput, mouseTracking } from '@bomb.sh/tty';
-import { createTerminal } from 'ghostwright';
+import { createInput, DSR, mouseTracking, type InputEvent } from '@bomb.sh/tty';
+import { createTerminal, type AppIO } from 'ghostwright';
 import { expect, test } from 'vitest';
 
 test('Ctrl+Up arrives as one modified arrow key', async () => {
 	await using terminal = await createTerminal();
-	const { keyboard, appIO } = terminal;
-	const input = await createInput();
+	const app = terminal.run(rawInput, { manual: true });
+	await app.ready;
 
-	await keyboard.press({ key: 'ArrowUp', control: true });
+	await terminal.keyboard.press('Ctrl+ArrowUp');
 
-	expect(input.scan(appIO.input.read()).events).toEqual([
-		{ type: 'keydown', key: 'ArrowUp', code: 'ArrowUp', ctrl: true },
-	]);
+	expect(await app.next()).toEqual({
+		type: 'keydown',
+		key: 'ArrowUp',
+		code: 'ArrowUp',
+		ctrl: true,
+	});
+});
+
+test('the PTY edits a pasted line before TTY receives it', async () => {
+	await using terminal = await createTerminal();
+	const app = terminal.run(readInput, { manual: true });
+	await app.ready;
+
+	const first = app.next();
+	await terminal.keyboard.paste('ax');
+	await terminal.keyboard.press('Backspace');
+	await terminal.keyboard.press('b');
+	await terminal.screen.findByText('ab');
+
+	await terminal.keyboard.press('Enter');
+	expect(await first).toMatchObject({ type: 'keydown', key: 'a' });
+	expect(await app.next()).toMatchObject({ type: 'keydown', key: 'b' });
+});
+
+test('the terminal answers a cursor query on the same input as the keyboard', async () => {
+	await using terminal = await createTerminal();
+	const app = terminal.run(rawInput, { manual: true });
+	await app.ready;
+
+	// First-row cursor replies can also encode modified F3 keys.
+	terminal.appIO.output.write('Ready\nSave');
+	terminal.appIO.output.write(DSR());
+	expect(await app.next()).toEqual({ type: 'cursor', row: 2, column: 5 });
+	expect(terminal.screen.current().cursor).toMatchObject({ row: 1, column: 4 });
+
+	await terminal.keyboard.press('Enter');
+	expect(await app.next()).toMatchObject({ type: 'keydown', key: 'Enter' });
 });
 
 test('mouse tracking reports both halves of a click at the same cell', async () => {
 	await using terminal = await createTerminal();
-	const { mouse, appIO } = terminal;
-	const input = await createInput();
 	const point = { column: 2, row: 1 };
+	const untracked = await terminal.mouse.click(point);
+	expect(untracked.bytesWritten).toBe(0);
 
-	await mouse.click(point);
-	expect(appIO.input.read()).toBeNull();
+	const app = terminal.run(rawInput, { manual: true });
+	await app.ready;
+	await terminal.mouse.click(point);
 
-	appIO.output.write(mouseTracking().apply);
-	await mouse.click(point);
-
-	expect(input.scan(appIO.input.read()).events).toEqual([
-		{ type: 'mousedown', button: 'left', x: 2, y: 1 },
-		{ type: 'mouseup', button: 'left', x: 2, y: 1 },
-	]);
+	expect(await app.next()).toEqual({ type: 'mousedown', button: 'left', x: 2, y: 1 });
+	expect(await app.next()).toEqual({ type: 'mouseup', button: 'left', x: 2, y: 1 });
 });
 
 test('scrolling up two rows sends two wheel ticks', async () => {
 	await using terminal = await createTerminal();
-	const { mouse, appIO } = terminal;
-	const input = await createInput();
-	appIO.output.write(mouseTracking().apply);
+	const app = terminal.run(rawInput, { manual: true });
+	await app.ready;
 
-	await mouse.wheel({ column: 2, row: 1 }, { deltaRows: -2 });
+	await terminal.mouse.wheel({ column: 2, row: 1 }, { deltaRows: -2 });
+	await terminal.keyboard.press('Enter');
 
-	expect(input.scan(appIO.input.read()).events).toEqual([
-		{ type: 'wheel', direction: 'up', x: 2, y: 1 },
-		{ type: 'wheel', direction: 'up', x: 2, y: 1 },
-	]);
+	const tick = { type: 'wheel', direction: 'up', x: 2, y: 1 };
+	expect(await app.next()).toEqual(tick);
+	expect(await app.next()).toEqual(tick);
+	expect(await app.next()).toMatchObject({ type: 'keydown', key: 'Enter' });
 });
+
+async function* rawInput(io: AppIO): AsyncGenerator<InputEvent | void, void, void> {
+	const tracking = mouseTracking();
+	const wasRaw = io.input.isRaw;
+	io.input.setRawMode(true);
+	try {
+		io.output.write(tracking.apply);
+		yield* readInput(io);
+	} finally {
+		io.output.write(tracking.revert);
+		io.input.setRawMode(wasRaw);
+	}
+}
+
+async function* readInput({ input }: AppIO): AsyncGenerator<InputEvent | void, void, void> {
+	const parser = await createInput();
+	yield;
+	// A PTY read can contain part of a report or several reports.
+	for await (const bytes of input.iterator({ destroyOnReturn: false })) {
+		yield* parser.scan(bytes).events;
+	}
+}

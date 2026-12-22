@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import {
-	createTerminal,
+	createEmulator,
 	defineScreenLocator,
 	type Observation,
 	type ScreenSnapshot,
@@ -26,10 +26,10 @@ test('a screen locator re-resolves geometry while historical matches keep their 
 				.map((cell) => ({ column: cell.column, row: line.row, width: 1, height: 1 })),
 		),
 	);
-	await using terminal = await createTerminal({ viewport: { columns: 20, rows: 4 } });
-	terminal.appIO.output.write(Buffer.from('xAxB'));
+	await using terminal = await createEmulator({ viewport: { columns: 20, rows: 4 } });
+	terminal.write(Buffer.from('xAxB'));
 	const before = observation(terminal.screen.current());
-	terminal.appIO.output.write(Buffer.from('\x1b[2J\x1b[3;8HxC'));
+	terminal.write(Buffer.from('\x1b[2J\x1b[3;8HxC'));
 	const after = observation(terminal.screen.current());
 
 	expect(marks.resolve(before).map((region) => region.bounds.column)).toEqual([0, 2]);
@@ -54,7 +54,7 @@ test('screen-derived geometry crosses the same validation boundary as described 
 	const invalid = defineScreenLocator('invalid region', () => [
 		{ column: 0, row: 0, width: -1, height: 1 },
 	]);
-	await using terminal = await createTerminal({ viewport: { columns: 20, rows: 4 } });
+	await using terminal = await createEmulator({ viewport: { columns: 20, rows: 4 } });
 	expect(() => invalid.resolve(observation(terminal.screen.current()))).toThrow(
 		'Region requires integer coordinates and nonnegative dimensions',
 	);

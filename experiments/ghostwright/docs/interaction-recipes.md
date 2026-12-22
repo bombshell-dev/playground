@@ -2,9 +2,9 @@
 
 These recipes use the async API. With Effection, import `withTerminal` from `ghostwright/effection` and replace `await` with `yield*`; operation names and semantics remain the same.
 
-## Start with streams
+## Test an interactive app in process
 
-Pass `terminal.appIO` to an application that accepts Node streams. The [theme picker](../examples/in-process/theme.test.ts) exercises this path without a subprocess. Pass the app a fresh pair of streams for every test.
+Pass `terminal.appIO` to an application that accepts Node streams. For the [theme picker](../examples/in-process/theme.test.ts), use a private PTY to check that arrow keys work before Enter. Use `streams()` for a component that needs no kernel input processing.
 
 ```ts
 import { createTerminal } from 'ghostwright';
@@ -13,9 +13,101 @@ import { chooseTheme } from './theme.ts';
 await using terminal = await createTerminal();
 terminal.run(() => chooseTheme(terminal.appIO));
 await terminal.screen.findByText('Midnight', { style: { bold: true } });
+await terminal.keyboard.press('ArrowDown');
+await terminal.screen.findByText('Lagoon', { style: { bold: true } });
 await terminal.keyboard.press('Enter');
-await terminal.screen.findByText('Applied Midnight');
+await terminal.screen.findByText('Applied Lagoon');
 ```
+
+## Step through a draw
+
+Both modes start immediately. With `terminal.run(echo)`, Ghostwright flushes
+each draw and resumes the generator with `undefined`. The app can wait for
+input or use its own clock. Plain callbacks run without checkpoints.
+
+With `{ manual: true }`, the generator pauses at each yield. Await
+`app.ready` before sending keys so the app has enabled raw mode and the
+initial draw is visible. Each `app.next()` resumes the generator once.
+You can request the next draw before sending the input it needs.
+
+```ts
+import { createTerminal, type AppIO } from 'ghostwright';
+
+async function* echo({ input, output }: AppIO) {
+	const wasRaw = input.isRaw;
+	input.setRawMode(true);
+	try {
+		output.write('Key: ');
+		yield;
+		for await (const bytes of input.iterator({ destroyOnReturn: false })) {
+			output.write(bytes);
+			yield;
+		}
+	} finally {
+		input.setRawMode(wasRaw);
+	}
+}
+
+await using terminal = await createTerminal();
+const app = terminal.run(echo, { manual: true });
+await app.ready;
+
+const clip = await terminal.capture(async ({ keyboard, frame }) => {
+	await frame(0, () => app.ready);
+	await frame(125, async () => {
+		const echoed = app.next();
+		await keyboard.press('a');
+		await echoed;
+		expect(terminal.screen.getByText('Key: a')).toBeVisible();
+	});
+});
+```
+
+A checkpoint drains the writes preceding that yield. A single input read
+can contain several keys or part of a sequence. For structured input, let
+the application's parser decide when a draw is ready. See the
+[TTY example](../../../packages/tty/test/transition.test.ts), which passes
+`nextDeltaMs` from `animate()` into `app.next()` and checks the resulting
+screen. The test controls recording timestamps through `frame()` or
+`animate()`. A checkpoint by itself adds no timestamp.
+
+### Effection checkpoints
+
+Use `yield value` in an async generator and `yield* checkpoint(value)` in
+an Effection operation. Both receive the next value from `app.next()` in
+manual mode.
+The handle's futures support both `await` and `yield*`.
+
+```ts
+const app = terminal.run<string, string>(
+	function* ({ output, checkpoint }) {
+		output.write('Ready');
+		const label = yield* checkpoint('initial');
+		output.write('\r' + label);
+		yield* checkpoint('complete');
+	},
+	{ manual: true },
+);
+
+await terminal.execute(function* () {
+	expect(yield* app.ready).toBe('initial');
+	expect(yield* app.next('Saved')).toBe('complete');
+});
+```
+
+Wait for the preceding draw before requesting another. Calling `next()`
+while a draw is pending throws. If the application ends before a requested
+draw, the future rejects. Application errors also reach the terminal owner.
+
+If an Effection race cancels a checkpoint, a value already delivered by
+`ready` or `next()` stays valid. The next call to `next()` resumes whichever
+checkpoint is currently paused. It throws if none is waiting.
+
+Closing the terminal ends stdin and cancels the application's Effection
+scope. In an async generator, use the supplied `signal` to cancel other
+blocking work. JavaScript cannot interrupt an arbitrary promise. If the
+generator stays blocked for a second, `close()` rejects with
+`GW_IN_PROCESS_CLEANUP` and releases the terminal.
 
 ## Launch an interactive command
 

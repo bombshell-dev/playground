@@ -1,17 +1,20 @@
 import { expect, test } from 'bun:test';
-import { animate, createTerminal } from 'ghostwright';
+import { animate, createEmulator, type EmulatorExecution } from 'ghostwright';
 
 test('the volume knob reaches the midpoint halfway through the slide', async () => {
-	await using terminal = await createTerminal({
+	await using terminal = await createEmulator({
 		name: 'volume-slider',
 		viewport: { columns: 40, rows: 5 },
 		artifacts: { retention: 'on', history: 'latest' },
 	});
 	const durationMs = 500;
-	const slide = animate({ durationMs, fps: 64 }, ({ screen }, { timeMs }) => {
-		terminal.appIO.output.write(volume(timeMs / durationMs));
-		return screen.getByText('●').bounds.column;
-	});
+	const slide = animate(
+		{ durationMs, fps: 64 },
+		({ screen, write }: EmulatorExecution, { timeMs }) => {
+			write(volume(timeMs / durationMs));
+			return screen.getByText('●').bounds.column;
+		},
+	);
 
 	const clip = await terminal.capture(slide);
 	expect(clip.value[0]).toBe(3);

@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test';
 import { withTerminal, regionLocator, textContains } from '../src/index.ts';
+import { InProcessConnection } from '../src/terminal/in-process.ts';
+import { Pty } from '../src/pty/local.ts';
+import { FrameKind } from '../src/pty/protocol.ts';
 import { SidecarClient } from '../src/pty/client.ts';
 import { resolveAssets, normalizeViewport, profileEnvironment } from '../src/profile.ts';
 
@@ -70,4 +73,20 @@ test('a child that does not read input cannot block administrative close', async
 	} finally {
 		client.forceKill();
 	}
+});
+
+test('close reports the host failure that stopped the application', async () => {
+	const { host } = await resolveAssets();
+	const viewport = normalizeViewport();
+	const client = await SidecarClient.start(host);
+	await client.request(FrameKind.OPEN, viewport);
+	const connection = new InProcessConnection({
+		viewport,
+		pty: new Pty(client, viewport),
+		receive() {},
+	});
+
+	client.forceKill();
+	expect(connection.appIO.signal.aborted).toBe(true);
+	await expect(connection.close()).rejects.toBe(connection.appIO.signal.reason);
 });

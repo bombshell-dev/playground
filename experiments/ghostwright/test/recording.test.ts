@@ -9,6 +9,7 @@ import {
 	parseRecording,
 	recordingFor,
 	createTerminal,
+	streams,
 	replayRecording,
 	replayTrace,
 	textLocator,
@@ -29,6 +30,7 @@ async function collect(
 test('a detached recording survives JSON, hover with no bytes and resize', async () => {
 	const recorder = createRecorder();
 	const terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 12, rows: 2 },
 		extensions: [recorder],
 	});
@@ -76,6 +78,7 @@ test('a detached recording survives JSON, hover with no bytes and resize', async
 test('output preserves binary chunks and excludes keyboard input and registered OSC data', async () => {
 	const recorder = createRecorder();
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			recorder,
 			{
@@ -145,7 +148,7 @@ test('a persisted PTY trace recovers the same display events without reinstallin
 });
 
 test('Super is never silently stripped from a terminal mouse report', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	terminal.appIO.output.write('\x1b[?1003h\x1b[?1006h');
 	await expect(terminal.mouse.hover({ column: 0, row: 0 }, { super: true })).rejects.toMatchObject({
 		code: 'GW_UNSUPPORTED_MODIFIER',
@@ -156,7 +159,7 @@ test('Super is never silently stripped from a terminal mouse report', async () =
 test('a recorder never silently truncates an oversized capture', async () => {
 	const recorder = createRecorder();
 	let emit!: (bytes: Uint8Array) => void;
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	recorder.setup!({
 		backend: { name: 'test', version: '1' },
 		current: terminal.screen.current,
@@ -189,6 +192,7 @@ test('saved recordings reject corrupt data and unsupported commands', () => {
 test('a pointer shape change publishes a revision without repainting the grid', async () => {
 	const recorder = createRecorder();
 	await using terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 10, rows: 2 },
 		extensions: [recorder],
 	});
@@ -230,7 +234,7 @@ test('a pointer shape change publishes a revision without repainting the grid', 
 
 test('button and wheel positions survive replay even when the app receives no reports', async () => {
 	const recorder = createRecorder();
-	await using terminal = await createTerminal({ extensions: [recorder] });
+	await using terminal = await createTerminal({ transport: streams(), extensions: [recorder] });
 	const { mouse, appIO } = terminal;
 	const start = { column: 1, row: 2 };
 	const end = { column: 5, row: 4 };
@@ -252,7 +256,7 @@ test('button and wheel positions survive replay even when the app receives no re
 
 test('portable replay can require the backend used for capture', async () => {
 	const recorder = createRecorder();
-	await using terminal = await createTerminal({ extensions: [recorder] });
+	await using terminal = await createTerminal({ transport: streams(), extensions: [recorder] });
 	terminal.appIO.output.write('Ready');
 	const recording = parseRecording(JSON.stringify(recorder.snapshot()));
 	expect(recording.backend?.name).toBe('ghostty');
@@ -284,7 +288,7 @@ test('parseRecording reports invalid JSON and producer metadata as integrity err
 
 test('the initial text shape is state, not evidence of a request', async () => {
 	const recorder = createRecorder();
-	await using terminal = await createTerminal({ extensions: [recorder] });
+	await using terminal = await createTerminal({ transport: streams(), extensions: [recorder] });
 	const { screen, appIO } = terminal;
 	const initial = screen.current();
 	expect(initial.pointer.shape).toBe('text');
@@ -296,8 +300,11 @@ test('the initial text shape is state, not evidence of a request', async () => {
 
 test('a live screen follows only its own recording until disposal', async () => {
 	const recorder = createRecorder();
-	await using first = await createTerminal({ extensions: [recorder] });
-	await using second = await createTerminal({ extensions: [createRecorder()] });
+	await using first = await createTerminal({ transport: streams(), extensions: [recorder] });
+	await using second = await createTerminal({
+		transport: streams(),
+		extensions: [createRecorder()],
+	});
 	const empty = recordingFor(first.screen);
 	const final = await replayRecording(empty).next();
 	expect(final.done).toBe(true);
@@ -314,7 +321,7 @@ test('a live screen follows only its own recording until disposal', async () => 
 test('draw marks preserve empty and batched draws independently of the event clock', async () => {
 	const recorder = createRecorder();
 	expect(() => recorder.markFrame(0)).toThrow('Attach');
-	await using terminal = await createTerminal({ extensions: [recorder] });
+	await using terminal = await createTerminal({ transport: streams(), extensions: [recorder] });
 	recorder.markFrame(0);
 	terminal.appIO.output.write('a');
 	terminal.appIO.output.write('b');

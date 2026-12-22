@@ -106,6 +106,8 @@ test('parallel writers preserve every run with all history', async () => {
 
 test('nested clips export once and never save the input log or callback result', async () => {
 	await using t = await fixture({ history: 'all', retention: 'on' });
+	// Echoed input is visible output and belongs in a replay.
+	t.terminal.appIO.input.setRawMode(true);
 	const clip = await t.terminal.capture({ input: 'bytes' }, async ({ capture }) => {
 		await capture(({ keyboard }) => keyboard.type('private'));
 		return 'hidden value';

@@ -13,7 +13,13 @@ function paint(hex: string, text: string): string {
 }
 
 /** A small TUI that only needs Node streams. Arrow keys move, Enter confirms. */
-export function chooseTheme({ input, output }: { input: Readable; output: Writable }): void {
+export function chooseTheme({
+	input,
+	output,
+}: {
+	input: Readable & { isRaw?: boolean; setRawMode?(raw: boolean): unknown };
+	output: Writable;
+}): void {
 	let selected = 0;
 	const draw = (confirmed: boolean): void => {
 		const theme = themes[selected]!;
@@ -38,10 +44,18 @@ export function chooseTheme({ input, output }: { input: Readable; output: Writab
 			].join('\r\n'),
 		);
 	};
+	const wasRaw = input.isRaw ?? false;
+	function restore(): void {
+		input.off('end', restore);
+		input.setRawMode?.(wasRaw);
+	}
+	input.setRawMode?.(true);
+	input.once('end', restore);
 	emitKeypressEvents(input);
 	input.on('keypress', function onKey(_text: string, key: Key) {
 		if (key.name === 'return') {
 			input.off('keypress', onKey);
+			restore();
 			draw(true);
 			output.write('\x1b[?25h');
 			return;

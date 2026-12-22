@@ -1,6 +1,7 @@
 import { ProtocolError } from '../errors.ts';
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_MARKER = `GWPT_PROTOCOL_VERSION=${PROTOCOL_VERSION}\0`;
 export const HEADER_SIZE = 20;
 export const MAGIC = new Uint8Array([0x47, 0x57, 0x50, 0x54]);
 export const enum FrameKind {
@@ -11,6 +12,12 @@ export const enum FrameKind {
 	SIGNAL = 0x0005,
 	CLOSE = 0x0006,
 	CANCEL_WRITE = 0x0007,
+	OPEN = 0x0008,
+	SET_RAW = 0x0009,
+	APP_WRITE = 0x000a,
+	APP_READ = 0x000b,
+	FLUSH = 0x000c,
+	APP_INPUT = 0x8103,
 	READY = 0x8001,
 	SPAWNED = 0x8002,
 	ACK = 0x8003,
@@ -158,10 +165,19 @@ export function decodeCbor(bytes: Uint8Array): unknown {
 	if (p !== bytes.length) throw new ProtocolError('Trailing CBOR bytes');
 	return result;
 }
+export const RAW_LIMIT = 65_536;
+function payloadLimit(kind: FrameKind): number {
+	return kind === FrameKind.WRITE ||
+		kind === FrameKind.OUTPUT ||
+		kind === FrameKind.APP_WRITE ||
+		kind === FrameKind.APP_INPUT
+		? RAW_LIMIT
+		: 1024 * 1024;
+}
+
 /** Encode a frame to the GWPT wire format. */
 export function encodeFrame(frame: Frame): Uint8Array {
-	const raw = frame.kind === FrameKind.WRITE || frame.kind === FrameKind.OUTPUT;
-	const max = raw ? 65536 : 1024 * 1024;
+	const max = payloadLimit(frame.kind);
 	if (frame.payload.length > max) throw new ProtocolError(`Frame payload exceeds ${max} bytes`);
 	if (frame.sequence <= 0 || frame.sequence > 0xffffffff)
 		throw new ProtocolError('Frame sequence must be a nonzero uint32');
@@ -193,9 +209,10 @@ export class FrameDecoder {
 				correlation = d.getUint32(12, true),
 				length = d.getUint32(16, true);
 			if (version !== PROTOCOL_VERSION)
-				throw new ProtocolError(`Unsupported protocol version ${version}`);
-			const raw = kind === FrameKind.WRITE || kind === FrameKind.OUTPUT,
-				max = raw ? 65536 : 1024 * 1024;
+				throw new ProtocolError(
+					`Unsupported PTY protocol version ${version}, expected ${PROTOCOL_VERSION}. Rebuild the PTY host.`,
+				);
+			const max = payloadLimit(kind);
 			if (length > max) throw new ProtocolError(`Frame payload exceeds ${max} bytes`);
 			if (this.#buffer.length < HEADER_SIZE + length) break;
 			if (sequence <= this.#last)

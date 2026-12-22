@@ -7,13 +7,16 @@ cells Ghostty rendered in that region.
 ```ts
 import { expect } from 'vitest';
 import { test } from 'ghostwright/vitest';
-import { createTerminal } from 'ghostwright';
+import { createTerminal, streams } from 'ghostwright';
 import { clackTtyExtension, locator } from '@ghostwright/clack-tty';
 import { semantic } from '@ghostwright/clack-tty/render';
 import { panels } from './test/fixtures/panels.ts';
 
 test('only the left panel updates', async () => {
-	await using terminal = await createTerminal({ extensions: [clackTtyExtension()] });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		extensions: [clackTtyExtension()],
+	});
 	const { appIO, screen, keyboard, waitFor } = terminal;
 	terminal.run(() => panels({ ...appIO, extensions: [semantic()] }));
 

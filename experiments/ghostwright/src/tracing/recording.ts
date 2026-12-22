@@ -225,6 +225,7 @@ export function beginClip(
 			pending = timestamp;
 			try {
 				const value = yield* draw();
+				yield* session.flushOutput();
 				signal.throwIfAborted();
 				frames.push(Object.freeze({ timestamp, eventCount: log.eventCount }));
 				pending = undefined;

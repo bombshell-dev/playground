@@ -21,6 +21,7 @@ import {
 } from './protocol.ts';
 
 export interface SidecarEvents {
+	appInput: (data: Uint8Array) => void;
 	output: (data: Uint8Array, sequence: number) => void;
 	exit: (value: { exitCode: number | null; signal: string | null }) => void;
 	eof: () => void;
@@ -39,11 +40,12 @@ export class SidecarClient {
 			kind: FrameKind;
 			resolve: (v: unknown) => void;
 			reject: (e: unknown) => void;
-			timer: ReturnType<typeof setTimeout>;
+			timer: ReturnType<typeof setTimeout> | undefined;
 			interim?: Record<string, unknown>;
 		}
 	>();
 	#listeners: { [K in Key]: Set<SidecarEvents[K]> } = {
+		appInput: new Set(),
 		output: new Set(),
 		exit: new Set(),
 		eof: new Set(),
@@ -52,6 +54,7 @@ export class SidecarClient {
 	#decoder = new FrameDecoder();
 	#stderr = '';
 	#closed = false;
+	#local = false;
 	#applicationPid?: number;
 	#applicationPgid?: number;
 	#exited: Promise<void>;
@@ -112,6 +115,10 @@ export class SidecarClient {
 			}
 	}
 	#frame(f: Frame): void {
+		if (f.kind === FrameKind.APP_INPUT) {
+			this.#emit('appInput', f.payload);
+			return;
+		}
 		if (f.kind === FrameKind.OUTPUT) {
 			this.#emit('output', f.payload, f.sequence);
 			return;
@@ -151,20 +158,24 @@ export class SidecarClient {
 					: new GhostwrightError({ code: d.code, message: d.message }),
 			);
 		} else {
+			if (p.kind === FrameKind.OPEN) this.#local = true;
 			const response = f.payload.length ? decodeCbor(f.payload) : {};
 			p.resolve(
 				p.interim ? { ...p.interim, ...(response as object), execPending: false } : response,
 			);
 		}
 	}
-	#fail(error: Error): void {
-		if (this.#closed) return;
-		this.#closed = true;
+	#rejectPending(error: Error): void {
 		for (const p of this.#pending.values()) {
 			clearTimeout(p.timer);
 			p.reject(error);
 		}
 		this.#pending.clear();
+	}
+	#fail(error: Error): void {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.#rejectPending(error);
 		this.#emit('fatal', error);
 		// A killed sidecar cannot run Rust Drop. Own this last-resort cleanup here.
 		if (
@@ -196,7 +207,9 @@ export class SidecarClient {
 					: encodeCbor(value);
 		const data = encodeFrame({ kind, sequence, correlation: 0, payload });
 		return new Promise<T>((resolve, reject) => {
-			const timer = setTimeout(() => {
+			// A private PTY shares the application's event loop. A pause or a slow
+			// reader can delay any I/O acknowledgement for as long as necessary.
+			const onTimeout = (): void => {
 				this.#pending.delete(sequence);
 				let fallback = 'not attempted: no trusted application process group';
 				if (
@@ -217,7 +230,9 @@ export class SidecarClient {
 				);
 				reject(error);
 				this.#fail(error);
-			}, timeout);
+			};
+			const timer =
+				this.#local && kind !== FrameKind.CLOSE ? undefined : setTimeout(onTimeout, timeout);
 			this.#pending.set(sequence, {
 				kind,
 				resolve: resolve as (v: unknown) => void,
@@ -266,6 +281,7 @@ export class SidecarClient {
 			await this.request(FrameKind.CLOSE, undefined, false, timeout);
 		} finally {
 			this.#closed = true;
+			this.#rejectPending(new SidecarExitedError('PTY host is closed'));
 			this.#child.stdin.end();
 			const timer = setTimeout(() => this.#child.kill('SIGKILL'), timeout ?? this.commandTimeoutMs);
 			try {
@@ -276,7 +292,6 @@ export class SidecarClient {
 		}
 	}
 	forceKill(): void {
-		this.#closed = true;
-		this.#child.kill('SIGKILL');
+		this.#fail(new SidecarExitedError('PTY host stopped during cleanup'));
 	}
 }

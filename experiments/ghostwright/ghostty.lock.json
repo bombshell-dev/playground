@@ -15,7 +15,7 @@
 	"ptyHostImplementation": "rust",
 	"ptyHostBuildFlags": ["cargo", "--release", "--locked", "linux:musl"],
 	"targets": ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"],
-	"protocolVersion": 1,
+	"protocolVersion": 2,
 	"bindingVersion": 3,
 	"graphics": {
 		"kittyGraphics": true,
@@ -278,7 +278,7 @@
 			"sha256": "72a3ad0a0affa855fc0d64157052147675fba0e959b30c010809d4ed18da304a"
 		},
 		"artifacts/pty-host-linux-x64": {
-			"sha256": "65824de5293d6bc7dc9adc6d9c8d80f1c2b5e3ac081582c2e7dbfff14656c500"
+			"sha256": "bfdc59fd6f510180e5759954ed6a2c2b4382688143283dcc1f6c7440ad7000f6"
 		},
 		"artifacts/terminfo/67/ghostty": {
 			"sha256": "8ac69a6a57378edd05bcca8769ff49ce3d01e9496ff134781af5b9ee1d934b7b"

@@ -2,7 +2,15 @@ import { expect, afterAll } from 'vitest';
 import { fileURLToPath } from 'node:url';
 import { writeFile } from 'node:fs/promises';
 import { test } from 'ghostwright/vitest';
-import { regionLocator, defineMatchers, textContains } from 'ghostwright';
+import {
+	createTerminal as openTerminal,
+	pty,
+	streams,
+	regionLocator,
+	defineMatchers,
+	textContains,
+} from 'ghostwright';
+import { chooseTheme } from '../../examples/in-process/theme.ts';
 import { createRunnerMatchers } from 'ghostwright/matchers';
 import { checkScreenSnapshots } from './screen.mjs';
 
@@ -10,6 +18,16 @@ test('a color change affects only the screen snapshot', () => checkScreenSnapsho
 
 test('registering terminal matchers preserves Vitest predicates', () => {
 	expect(42).toSatisfy((value) => value > 0);
+});
+
+test.each([streams(), pty()])('preview a theme with $name before Enter', async (transport) => {
+	await using terminal = await openTerminal({ transport, viewport: { columns: 52, rows: 9 } });
+	terminal.run(() => chooseTheme(terminal.appIO));
+	const selected = { style: { bold: true } };
+	await terminal.screen.findByText('Midnight', selected);
+	await terminal.keyboard.press('ArrowDown');
+	await terminal.screen.findByText('Lagoon', selected);
+	expect(terminal.screen.getByText('Midnight')).toHaveStyle({ bold: false });
 });
 
 const owned = [];

@@ -440,6 +440,7 @@ export function* captureOperation<T>(
 				...(options.keyboardMiddleware ?? []),
 			]);
 			captureChildren.add(child);
+			yield* session.flushOutput();
 			const startedAt = performance.now(),
 				baseline = session.observations.current();
 			const clip = beginClip(session, { signal: child.signal, input: options.input });
@@ -512,11 +513,23 @@ export function* captureOperation<T>(
 				}
 			});
 			try {
-				const cause = ended(session);
-				if (cause) throw cause;
+				const stopped = ended(session);
+				if (stopped) throw stopped;
 				const task = yield* spawn(function* () {
-					const value = yield* body(child, clip);
-					if (!state && !finished) recording.finish();
+					let value: T;
+					try {
+						value = yield* body(child, clip);
+					} catch (cause) {
+						// Keep pending application output in the evidence without hiding the failure.
+						try {
+							yield* session.flushOutput();
+						} catch {}
+						throw cause;
+					}
+					if (!state && !finished) {
+						yield* session.flushOutput();
+						recording.finish();
+					}
 					return value;
 				});
 				const result = yield* completion.operation;

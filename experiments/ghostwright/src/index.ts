@@ -1,5 +1,10 @@
+export type { Application, ApplicationIO } from './terminal/application.ts';
+export { streams, pty, type TerminalTransport } from './terminal/in-process.ts';
 export { animate, type AnimationOptions, type AnimationFrame } from './animation.ts';
 export {
+	createEmulator,
+	type Emulator,
+	type EmulatorExecution,
 	createTerminal,
 	type InProcessTerminal,
 	type InProcessExecution,
@@ -128,6 +133,7 @@ export type {
 	TerminalInteraction,
 	TerminalLaunchOptions,
 	TerminalModes,
+	EmulatorOptions,
 	TerminalOptions,
 	TextLocatorOptions,
 	TraceOptions,

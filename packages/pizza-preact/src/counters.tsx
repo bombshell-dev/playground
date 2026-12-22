@@ -26,6 +26,7 @@ function Counter({
 	return <button id={id} type="button">{`Count: ${count}`}</button>;
 }
 
+/** Run the counters with Tab to move focus and Enter to increment. */
 export async function counters({ count, ...io }: TerminalIO & { count: 1 | 2 }): Promise<void> {
 	const { input, output } = io;
 	const ui = await createUI({ ...io, width: output.columns, height: output.rows });
@@ -43,6 +44,8 @@ export async function counters({ count, ...io }: TerminalIO & { count: 1 | 2 }):
 		if (bytes.toString() === '\t')
 			focus(document.activeElement?.id === 'first' && count === 2 ? 'second' : 'first');
 	};
+	const wasRaw = input.isRaw ?? false;
+	input.setRawMode?.(true);
 	input.on('data', tab);
 	try {
 		render(
@@ -56,6 +59,7 @@ export async function counters({ count, ...io }: TerminalIO & { count: 1 | 2 }):
 		await ui.main();
 	} finally {
 		input.off('data', tab);
+		input.setRawMode?.(wasRaw);
 		render(null, body);
 	}
 }

@@ -19,8 +19,9 @@ and the shared WASM engine, verifies the binaries and packs one archive.
 Fresh Windows and macOS runners install that exact archive without a
 repository checkout. All runners test the readline example, mouse input,
 styled queries, resize and recording replay. Linux and both macOS runners
-also launch real PTY commands. Windows skips the two PTY tests until
-there is a ConPTY host.
+also run the default private PTY and launch commands. Windows tests the
+explicit streams transport and checks that the default raises
+`GW_UNSUPPORTED_PLATFORM` until there is a ConPTY host.
 
 ## Publish a GitHub preview
 
@@ -45,6 +46,16 @@ pnpm build
 ```
 
 Setup fetches the pinned Ghostty commit and builds the WASM emulator in a temporary export. It also builds the Rust PTY host, compiles terminfo, updates local checksums, and verifies them. The package build generates ESM and declaration files. Rebuild before running an example directly because examples import the public package.
+
+The same Rust executable backs private PTYs and launched commands. To rebuild it and run the in-process PTY checks with Node 24, run
+
+```sh
+bun run build:host:rust
+bun run update:manifest
+pnpm verify:artifacts
+pnpm build
+pnpm test:local-pty
+```
 
 ## Updating libghostty-vt
 

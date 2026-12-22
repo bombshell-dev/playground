@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { describeScreen } from '../diagnostics.ts';
-import type { Scope } from 'effection';
+import { call, type Operation, type Scope } from 'effection';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve } from 'node:path';
 import {
@@ -9,6 +9,7 @@ import {
 	DenoPermissionError,
 	GhostwrightError,
 	HistoryEvictedError,
+	InvalidOptionsError,
 	LaunchError,
 	ProcessExitedError,
 	WriteInterruptedError,
@@ -23,6 +24,7 @@ import {
 	profileEnvironment,
 	resolveAssets,
 } from '../profile.ts';
+import { openPty } from '../pty/local.ts';
 import { FrameKind } from '../pty/protocol.ts';
 import { initialScreen, screenRevision } from './revision.ts';
 import { InProcessConnection } from './in-process.ts';
@@ -39,6 +41,7 @@ import type {
 	AsyncKeyboard,
 	BackendScreen,
 	CellChange,
+	EmulatorOptions,
 	KeyName,
 	KeyPress,
 	KittyImageSnapshot,
@@ -93,7 +96,7 @@ function concatBytes(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 /** Own the emulator, transport, observations and cleanup for one terminal. */
 export class TerminalSession {
 	readonly artifacts?: ArtifactStore;
-	#host!: SidecarClient | InProcessConnection;
+	#host?: SidecarClient | InProcessConnection;
 	observations!: Observations;
 	#engine!: TerminalBackend;
 	#backendScope!: BackendScope;
@@ -144,7 +147,7 @@ export class TerminalSession {
 		this.#viewport = normalizeViewport(options.viewport);
 		this.#exitPromise = new Promise((r) => (this.#exitResolve = r));
 	}
-	async #initialize<T extends SidecarClient | InProcessConnection>(
+	async #initialize<T extends SidecarClient | InProcessConnection | undefined>(
 		connect: () => Promise<T> | T,
 		parent?: Scope,
 	): Promise<T> {
@@ -233,16 +236,56 @@ export class TerminalSession {
 		}
 	}
 
+	static async emulate(options: EmulatorOptions): Promise<TerminalSession> {
+		assertSupportedRuntime();
+		const session = new TerminalSession({ ...options, trace: 'off' });
+		await session.#initialize(() => undefined);
+		session.#status = { state: 'running', ptyEof: false };
+		return session;
+	}
+
+	feed(data: string | Uint8Array): void {
+		this.#ensure('write output');
+		this.#output(
+			typeof data === 'string' ? Buffer.from(data) : data,
+			this.#sourceFrameSequence + 1,
+		);
+	}
+
+	*flushOutput(): Operation<void> {
+		if (this.#host instanceof InProcessConnection) {
+			const pending = this.#host.flush();
+			if (pending) yield* call(() => pending);
+		}
+	}
+
 	static async connect(
 		options: TerminalOptions,
 	): Promise<{ session: TerminalSession; connection: InProcessConnection }> {
 		assertSupportedRuntime();
-		const session = new TerminalSession({ ...options, trace: 'off' });
+		const { transport, ...config } = options;
+		if (
+			transport !== undefined &&
+			(typeof transport !== 'object' ||
+				(transport?.name !== 'streams' && transport?.name !== 'pty'))
+		)
+			throw new InvalidOptionsError('Expected a streams() or pty() transport');
+		const session = new TerminalSession({ ...config, trace: 'off' });
 		let sequence = 0;
-		const connection = await session.#initialize(
-			() =>
-				new InProcessConnection(session.#viewport, (bytes) => session.#output(bytes, ++sequence)),
-		);
+		const connection = await session.#initialize(async () => {
+			const viewport = session.#viewport;
+			const pty = transport?.name === 'streams' ? undefined : await openPty(viewport);
+			try {
+				return new InProcessConnection({
+					viewport,
+					receive: (bytes) => session.#output(bytes, ++sequence),
+					pty,
+				});
+			} catch (error) {
+				pty?.destroy();
+				throw error;
+			}
+		});
 		session.#status = { state: 'running', ptyEof: false };
 		return { session, connection };
 	}
@@ -417,12 +460,13 @@ export class TerminalSession {
 				effect: effect.type,
 				...(effect.type === 'write-pty' ? { bytes: effect.data.length } : {}),
 			});
-			if (effect.type === 'write-pty') {
+			const host = this.#host;
+			if (effect.type === 'write-pty' && host) {
 				this.#trace.input(effect.data, 0, false);
 				// Parsing output must not wait for a child that has stopped reading replies.
 				void this.#command(() => {
 					this.inputs.dispatch({ reply: effect.data });
-					return this.#host.write(effect.data);
+					return host.write(effect.data);
 				}).catch((error) => {
 					if (this.#closePromise) return;
 					this.#fatalError = error;
@@ -522,7 +566,7 @@ export class TerminalSession {
 				this.#publish(update.snapshot, 'resize');
 				this.#effects(update.effects);
 				this.observations.screen(this.#snapshot);
-				return this.#host.resize(command.value);
+				return this.#host?.resize(command.value) ?? Promise.resolve({ bytesWritten: 0 });
 			}
 			if (!(this.#host instanceof SidecarClient)) throw new SessionClosedError('No child process');
 			return this.#host.signal(command.value);
@@ -599,6 +643,7 @@ export class TerminalSession {
 						});
 					dispatch(chunk, offset);
 					if (offset === 0) this.#dispatch(this.#describeInput(data, options));
+					if (!this.#host) throw new SessionClosedError('No application connected');
 					return this.#host.write(chunk, signal);
 				});
 				total += ack.bytesWritten ?? 0;
@@ -822,7 +867,7 @@ export class TerminalSession {
 				);
 			// Closing must interrupt blocked writes before waiting for their queue.
 			try {
-				await this.#host.close(timeout);
+				await this.#host?.close(timeout);
 			} finally {
 				await this.#outputPump;
 				await this.#commands;

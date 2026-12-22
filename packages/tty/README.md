@@ -18,9 +18,35 @@ dependency. See [setup](#setup) to run them or [replay a CI run](#replay-a-ci-ru
 
 ## Start with one frame
 
-[Draw a box](test/renderer.test.ts) and write the bytes to `appIO.output`.
+[Draw a box](test/renderer.test.ts) and feed the frame to a Ghostwright
+emulator with `emulator.write(frame.output)`.
 Check the picture and all four edge colors at the expected coordinates.
 Using a fixed rectangle here catches a box that moved or changed size.
+
+## Step through a transition
+
+The [transition tests](test/transition.test.ts) send Enter through a PTY.
+TTY decodes the key and moves “Save” across a 20-column track. With
+`terminal.run(slider)`, the slider advances its own clock until TTY finishes
+animating. In manual mode the test supplies time in 64 steps per second
+and checks columns 0, 8 and 16 at the start, midpoint and end.
+
+```ts
+const app = terminal.run(slider, { manual: true });
+await app.ready;
+
+const slide = animate({ durationMs: 500, fps: 64 }, async ({ screen }, { nextDeltaMs }) => {
+	await app.next(nextDeltaMs);
+	return screen.getByText('Save').bounds.column;
+});
+```
+
+TTY advances the clock after painting. The last step passes zero to paint
+the endpoint. Ghostwright drains output before each step resolves, so the
+test can read the screen even when two draws look identical. The resize
+test widens the track to 36 columns, then uses just three draws to check
+columns 0, 16 and 32. The slider redraws its starting layout after resize
+so TTY has a position to animate from.
 
 ## Review a whole frame
 
@@ -89,6 +115,7 @@ test uses the same locator for the terminal cells and the desktop pointer.
 ```ts
 const recorder = createRecorder();
 await using terminal = await createTerminal({
+	transport: streams(),
 	viewport: { columns: 40, rows: 5 },
 	extensions: [recorder],
 });
@@ -123,10 +150,24 @@ during capture and removes it afterwards. The PNGs remain on disk.
 
 ## Follow input in the other direction
 
-[Send a key, a click and a wheel gesture](test/input.test.ts). Ghostwright
-encodes each action using the terminal's active modes. TTY reads the bytes
-with `input.scan()`. Try the same click before and after enabling mouse
-tracking to see when the terminal starts reporting it.
+The [input tests](test/input.test.ts) pause after each event TTY decodes.
+A single PTY read can contain several reports, and a report can span reads.
+The test sends one click and steps through the press and release separately.
+
+```ts
+await using terminal = await createTerminal();
+const app = terminal.run(rawInput, { manual: true });
+await app.ready;
+
+await terminal.mouse.click({ column: 2, row: 1 });
+expect(await app.next()).toEqual({ type: 'mousedown', button: 'left', x: 2, y: 1 });
+expect(await app.next()).toEqual({ type: 'mouseup', button: 'left', x: 2, y: 1 });
+```
+
+The paste test leaves the PTY in line mode. Paste `ax`, press Backspace
+and type `b`. The terminal echoes `ab`. Press Enter and TTY receives the
+edited line. The cursor query test shows how a terminal reply reaches
+the same parser as a keystroke.
 
 ## Hover a single link
 
@@ -185,6 +226,11 @@ await screen.findByText('Hovered: None');
 await mouse.hover(element(demo.frame, 'right'));
 expect(await screen.findByText('Hovered: Right')).toBeVisible();
 ```
+
+Run the same demo with `{ manual: true }` to pause after each pointer
+report. A single `mouse.click()` queues both reports. The first
+`await app.next()` shows the cyan border while the button is down.
+The second shows the green border after release.
 
 The [element helper](test/element.ts) turns a box's measured bounds into a
 fixed region. Look it up again after layout changes. To check the boundary

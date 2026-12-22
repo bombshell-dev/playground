@@ -1,8 +1,18 @@
 # Architecture
 
-Both connection types share Ghostty’s VT engine, input encoding, observation history, and query implementation. `createTerminal()` connects the engine to isolated Node streams. The application reads `appIO.input`, writes `appIO.output`, and can stop on `appIO.signal`. The test calls `terminal.run(app.main)` to start the application loop.
+All four connection options share Ghostty's VT engine, observation history, recordings and queries.
 
-`launchTerminal()` connects the engine to a Unix pseudoterminal. This path provides kernel TTY behavior, signals, and process lifecycle events.
+| Connection                                                   | App runs in   | Input and resize                                         |
+| ------------------------------------------------------------ | ------------- | -------------------------------------------------------- |
+| `createEmulator()`                                           | No app        | Direct VT output and emulator resize                     |
+| `createTerminal({ transport: streams() })`                   | Test process  | Isolated streams and a local resize event                |
+| `createTerminal()` or `createTerminal({ transport: pty() })` | Test process  | Kernel PTY and a local resize event on Linux and macOS   |
+| `launchTerminal({ command })`                                | Child process | Controlling PTY, foreground process group and OS signals |
+
+For either in-process connection, the app reads `appIO.input`, writes
+`appIO.output` and stops on `appIO.signal` or input EOF. The test starts
+the app with `terminal.run()` and waits for visible output. A PTY write
+acknowledges bytes accepted by the kernel. The app may read them later.
 
 ```text
 Test runner / coding agent
@@ -31,9 +41,46 @@ libghostty-vt WASM                 native PTY host
                                       application under test
 ```
 
-The application does not link Ghostwright or expose framework internals. It sees terminal file descriptors, line discipline, dimensions, signals, and input bytes.
+A launched application sees terminal file descriptors, line discipline, dimensions, signals and input bytes.
 
 ## Responsibility boundary
+
+### Private PTY for an in-process app
+
+`pty()` describes the default transport. It starts no processes during test discovery.
+`createTerminal` opens a private pair after the backend and extensions are
+ready. Each terminal owns its pair, even when two tests reuse the same
+transport.
+
+The same [Rust host](../native/pty-host-rust/src/pty.rs) handles both
+`createTerminal()` and `launchTerminal()`. For an in-process app it keeps
+both descriptors. The test runner keeps its own stdin, stdout and controlling
+terminal. No native addon or direct device access is required.
+
+```text
+keyboard → master → kernel line discipline → slave → appIO.input
+screen   ← master ← kernel output processing ← slave ← appIO.output
+```
+
+`input.setRawMode(true)` disables echo and line buffering while preserving
+output newline processing, just like Node. Switching it
+off restores the settings saved when the pair opened. On resize Ghostwright
+updates the emulator, changes the kernel window size, then updates
+`output.columns` and `output.rows` and emits a local resize event.
+
+The application uses Node-compatible streams with no native file descriptors.
+As with Node stdin, calling `input.resume()` before attaching a reader can
+discard input. The isolated `streams()` adapter buffers those early bytes.
+Closing the terminal aborts the app, stops new input and sends EOF. The
+connection gives the app one second to finish cleanup and drain its final
+output. Cleanup errors reach the owner through `close()`. If the deadline
+expires, Ghostwright destroys the transport and reports `GW_IN_PROCESS_CLEANUP`.
+
+### Direct emulator
+
+`createEmulator()` sends VT bytes straight to the shared output parser. The
+caller can inspect cells synchronously, including inside a capture. There is
+no input transport, so replies to terminal queries are discarded.
 
 ### Native PTY host
 
@@ -113,7 +160,7 @@ Leaving the callback normally, throwing, or cancelling enters the same idempoten
 
 ## Sidecar protocol
 
-JavaScript and the PTY host communicate over host stdin/stdout using the versioned GWPT binary protocol. Host stderr is crash diagnostics only.
+JavaScript and the PTY host communicate over host stdin/stdout using version 2 of the GWPT binary protocol. Host stderr is crash diagnostics only.
 
 A 20-byte little-endian header contains:
 
@@ -124,9 +171,25 @@ A 20-byte little-endian header contains:
 - Correlation sequence
 - Payload length
 
-Control messages use deterministic CBOR. PTY `WRITE` and `OUTPUT` payloads remain raw bytes. Limits are enforced before allocation/action.
+Control messages use deterministic CBOR. The four data frames `WRITE`, `OUTPUT`, `APP_WRITE` and `APP_INPUT` carry up to 64 KiB of raw bytes each. Limits are enforced before allocation/action.
 
 Commands include handshake, spawn, write, cancel-write, resize, signal, and close. Events include output, process exit, PTY EOF, acknowledgement, and structured error.
+
+For a private PTY, `OPEN` replaces `SPAWN`. Each `APP_READ` requests one
+chunk from the slave. The host stops reading when the app stops requesting
+input. The Writable sends one `APP_WRITE` at a time and the host resumes
+partial writes when the slave becomes writable. `SET_RAW` takes a boolean.
+At a capture boundary Ghostwright waits for queued writes, then sends
+`FLUSH`. The host drains readable master bytes before acknowledging the
+request. A full queue of 1,024 pending flushes returns `GW_BACKPRESSURE`.
+Applications may still produce more output after processing input.
+
+The private PTY has a five-second deadline for `HELLO` and `OPEN`. After
+startup the app can pause in a debugger or delay reading input without
+losing the terminal. Host exit rejects pending requests. Capture cancellation
+can interrupt a blocked write, and closing the terminal bounds application
+cleanup and PTY release to one second. Launched commands keep their
+configured host command deadline.
 
 The spawn barrier establishes and reports trusted PID/process-group information before application code can create descendants. Exec confirmation completes the public spawn operation.
 

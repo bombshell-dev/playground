@@ -1,19 +1,20 @@
 import { close, createTerm, fixed, grow, open, text } from '@bomb.sh/tty';
-import { createTerminal, type RegionInspection } from 'ghostwright';
+import { createEmulator, type RegionInspection } from 'ghostwright';
 import { expect, test } from 'vitest';
 
 const docs = 'https://example.com/docs';
 const guide = 'https://example.com/guide';
 
 test('changing only the URL updates the link, and plain text clears it', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 2 } });
-	const { appIO, screen } = terminal;
+	await using emulator = await createEmulator({
+		viewport: { columns: 12, rows: 2 },
+	});
+	const { screen } = emulator;
 	const tty = await createTerm({ width: 12, height: 2 });
 
 	function draw(href?: string): void {
 		const frame = tty.render([text('see '), text('docs', { href }), text(' now')]);
-		// TTY reuses its output buffer on the next render.
-		appIO.output.write(Buffer.from(frame.output));
+		emulator.write(frame.output);
 	}
 
 	draw(docs);
@@ -31,8 +32,10 @@ test('changing only the URL updates the link, and plain text clears it', async (
 });
 
 test('adjacent labels lead to different destinations', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 16, rows: 2 } });
-	const { appIO, screen } = terminal;
+	await using emulator = await createEmulator({
+		viewport: { columns: 16, rows: 2 },
+	});
+	const { screen } = emulator;
 	const tty = await createTerm({ width: 16, height: 2 });
 
 	const frame = tty.render([
@@ -40,7 +43,7 @@ test('adjacent labels lead to different destinations', async () => {
 		text('[Guide]', { href: guide }),
 		text('.'),
 	]);
-	appIO.output.write(frame.output);
+	emulator.write(frame.output);
 
 	expectHref(screen.getByText('[Docs]'), docs);
 	expectHref(screen.getByText('[Guide]'), guide);
@@ -48,8 +51,10 @@ test('adjacent labels lead to different destinations', async () => {
 });
 
 test('a link wraps onto two rows when the terminal narrows', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 3 } });
-	const { appIO, screen } = terminal;
+	await using emulator = await createEmulator({
+		viewport: { columns: 12, rows: 3 },
+	});
+	const { screen } = emulator;
 	const tty = await createTerm({ width: 12, height: 3 });
 	const instructions = [
 		open('link', { layout: { width: grow(), height: grow() } }),
@@ -57,14 +62,12 @@ test('a link wraps onto two rows when the terminal narrows', async () => {
 		close(),
 	];
 
-	appIO.output.write(Buffer.from(tty.render(instructions).output));
+	emulator.write(tty.render(instructions).output);
 	expectHref(screen.getByText('read docs'), docs);
 
-	appIO.output.once('resize', () => {
-		tty.update([{ type: 'resize', width: appIO.output.columns, height: appIO.output.rows }]);
-		appIO.output.write(Buffer.from(tty.render(instructions).output));
-	});
-	await terminal.resize({ columns: 5, rows: 3 });
+	await emulator.resize({ columns: 5, rows: 3 });
+	tty.update([{ type: 'resize', width: 5, height: 3 }]);
+	emulator.write(tty.render(instructions).output);
 
 	const first = screen.getByText('read');
 	const second = screen.getByText('docs');
@@ -75,8 +78,10 @@ test('a link wraps onto two rows when the terminal narrows', async () => {
 });
 
 test('clipping a link leaves the next cell unlinked', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 8, rows: 2 } });
-	const { appIO, screen } = terminal;
+	await using emulator = await createEmulator({
+		viewport: { columns: 8, rows: 2 },
+	});
+	const { screen } = emulator;
 	const tty = await createTerm({ width: 8, height: 2 });
 
 	const frame = tty.render([
@@ -84,15 +89,17 @@ test('clipping a link leaves the next cell unlinked', async () => {
 		text('docs', { href: docs }),
 		close(),
 	]);
-	appIO.output.write(frame.output);
+	emulator.write(frame.output);
 
 	const cells = screen.getByText('doc ').cells();
 	expect(cells.map((cell) => cell.hyperlink)).toEqual([docs, docs, docs, undefined]);
 });
 
 test('a plain overlay covers part of a link until the overlay closes', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 2 } });
-	const { appIO, screen } = terminal;
+	await using emulator = await createEmulator({
+		viewport: { columns: 12, rows: 2 },
+	});
+	const { screen } = emulator;
 	const tty = await createTerm({ width: 12, height: 2 });
 	const link = text('read docs', { href: docs });
 	const menu = [
@@ -101,14 +108,14 @@ test('a plain overlay covers part of a link until the overlay closes', async () 
 		close(),
 	];
 
-	appIO.output.write(Buffer.from(tty.render([link]).output));
+	emulator.write(tty.render([link]).output);
 	expectHref(screen.getByText('read docs'), docs);
 
-	appIO.output.write(Buffer.from(tty.render([link, ...menu]).output));
+	emulator.write(tty.render([link, ...menu]).output);
 	expectHref(screen.getByText('read '), docs);
 	expectHref(screen.getByText('Menu'), undefined);
 
-	appIO.output.write(Buffer.from(tty.render([link]).output));
+	emulator.write(tty.render([link]).output);
 	expectHref(screen.getByText('read docs'), docs);
 });
 

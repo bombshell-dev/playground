@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import assert from 'node:assert/strict';
 import { expect } from 'expect';
 import * as api from 'ghostwright';
-import { createTerminal, textContains } from 'ghostwright';
+import { createEmulator, textContains } from 'ghostwright';
 import { InvalidKeyError } from 'ghostwright/errors';
 import { composeOperation, createKeyboardOperations } from 'ghostwright/effection';
 import { formatScreenSnapshot, formatTextSnapshot, terminalMatchers } from 'ghostwright/matchers';
@@ -29,9 +29,9 @@ for (const name of [
 
 // Consumers can register the matchers without loading a test runner.
 expect.extend(terminalMatchers);
-const terminal = await createTerminal();
+const terminal = await createEmulator();
 try {
-	terminal.appIO.output.write('Ready');
+	terminal.write('Ready');
 	assert.equal(formatTextSnapshot(terminal.screen), 'Ready');
 	assert.match(formatScreenSnapshot(terminal.screen.current()), /0 │ Ready/);
 	expect(terminal.screen.getByText('Ready')).toMatchRegion(textContains('Ready'));

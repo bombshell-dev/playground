@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import {
 	createTerminal,
+	streams,
 	defineScreenLocator,
 	launchTerminal,
 	textLocator,
@@ -12,8 +13,8 @@ import {
 } from '../src/index.ts';
 
 test('isolated streams buffer early input and deliver terminal replies asynchronously', async () => {
-	await using terminal = await createTerminal();
-	await using other = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
+	await using other = await createTerminal({ transport: streams() });
 	expect('process' in terminal).toBe(false);
 	const { appIO, keyboard, screen, waitFor } = terminal;
 	appIO.input.resume();
@@ -29,7 +30,7 @@ test('isolated streams buffer early input and deliver terminal replies asynchron
 });
 
 test('typing UTF-8 around an arrow key preserves the exact input bytes', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { appIO, keyboard } = terminal;
 	await keyboard.type('a2文🌈');
 	await keyboard.press('ArrowLeft');
@@ -38,7 +39,10 @@ test('typing UTF-8 around an arrow key preserves the exact input bytes', async (
 });
 
 test('the application sees resize after the emulator and can redraw immediately', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 20, rows: 4 } });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 20, rows: 4 },
+	});
 	const { appIO, screen } = terminal;
 	expect(appIO.output.getWindowSize()).toEqual([20, 4]);
 	appIO.output.once('resize', () => {
@@ -50,7 +54,7 @@ test('the application sees resize after the emulator and can redraw immediately'
 });
 
 test('capture subscribes before local input, retains intermediate output and releases the child', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { input, output } = terminal.appIO;
 	input.on('data', () => {
 		output.write('\rSaving');
@@ -78,7 +82,7 @@ test('capture subscribes before local input, retains intermediate output and rel
 });
 
 test('wheel and click resolve the target again and respect application mouse reporting', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { appIO, mouse, waitFor } = terminal;
 	const chunks: Buffer[] = [];
 	appIO.input.on('data', (bytes: Buffer) => chunks.push(bytes));
@@ -101,6 +105,7 @@ test('wheel and click resolve the target again and respect application mouse rep
 test('drag fixes both visible endpoints before the application redraws on button-down', async () => {
 	const events: string[] = [];
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'redraw',
@@ -128,6 +133,7 @@ test('drag fixes both visible endpoints before the application redraws on button
 test('ambiguous drag destinations and zero wheel deltas leave the mouse untouched', async () => {
 	const events: string[] = [];
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'events',
@@ -149,6 +155,7 @@ test('ambiguous drag destinations and zero wheel deltas leave the mouse untouche
 
 test('a failed button-down does not turn subsequent hover into drag motion', async () => {
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'reject-down',
@@ -170,6 +177,7 @@ test('a failed button-down does not turn subsequent hover into drag motion', asy
 test('a drag releases the button after a rejected move and preserves the original error', async () => {
 	const events: string[] = [];
 	await using terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'reject-move',
@@ -212,6 +220,7 @@ test('disposal cancels waits, joins the application and records restoration befo
 	const frames: string[] = [];
 	const actions: TerminalInteraction[] = [];
 	const terminal = await createTerminal({
+		transport: streams(),
 		extensions: [
 			{
 				id: 'recorder',
@@ -250,7 +259,7 @@ test('disposal cancels waits, joins the application and records restoration befo
 });
 
 test('app rejection reaches pending queries and disposal without an unhandled rejection', async () => {
-	const terminal = await createTerminal();
+	const terminal = await createTerminal({ transport: streams() });
 	const failure = new Error('application failed');
 	const pending = terminal.screen.findByText('Never').catch((cause) => cause);
 	terminal.run(async () => {
@@ -262,7 +271,7 @@ test('app rejection reaches pending queries and disposal without an unhandled re
 });
 
 test('closing an unread input stream interrupts backpressure', async () => {
-	const terminal = await createTerminal();
+	const terminal = await createTerminal({ transport: streams() });
 	const { input } = terminal.appIO;
 	const pending = terminal.keyboard
 		.write(new Uint8Array(input.readableHighWaterMark + 65536))
@@ -275,7 +284,7 @@ test('closing an unread input stream interrupts backpressure', async () => {
 });
 
 test('reading resumes a blocked input write and the application can finish on EOF', async () => {
-	const terminal = await createTerminal();
+	const terminal = await createTerminal({ transport: streams() });
 	const { input } = terminal.appIO;
 	const size = input.readableHighWaterMark + 65536;
 	const pending = terminal.keyboard.write(new Uint8Array(size));
@@ -295,7 +304,7 @@ test('reading resumes a blocked input write and the application can finish on EO
 });
 
 test('execute runs the same keyboard program against injected streams', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const { appIO, execute, screen } = terminal;
 	appIO.input.on('data', (bytes) => appIO.output.write(bytes));
 	const receipt = await execute(function* ({ keyboard }) {

@@ -4,14 +4,14 @@ use std::convert::Infallible;
 use std::io;
 use thiserror::Error;
 
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 pub const HEADER_SIZE: usize = 20;
 pub const CONTROL_LIMIT: usize = 1024 * 1024;
 pub const RAW_LIMIT: usize = 65_536;
 
 #[used]
 #[no_mangle]
-pub static GWPT_PROTOCOL_MARKER: [u8; 24] = *b"GWPT_PROTOCOL_VERSION=1\0";
+pub static GWPT_PROTOCOL_MARKER: [u8; 24] = *b"GWPT_PROTOCOL_VERSION=2\0";
 
 pub mod kind {
     pub const HELLO: u16 = 0x0001;
@@ -21,6 +21,12 @@ pub mod kind {
     pub const SIGNAL: u16 = 0x0005;
     pub const CLOSE: u16 = 0x0006;
     pub const CANCEL_WRITE: u16 = 0x0007;
+    pub const OPEN: u16 = 0x0008;
+    pub const SET_RAW: u16 = 0x0009;
+    pub const APP_WRITE: u16 = 0x000a;
+    pub const APP_READ: u16 = 0x000b;
+    pub const FLUSH: u16 = 0x000c;
+    pub const APP_INPUT: u16 = 0x8103;
     pub const READY: u16 = 0x8001;
     pub const SPAWNED: u16 = 0x8002;
     pub const ACK: u16 = 0x8003;
@@ -57,13 +63,7 @@ pub struct Frame {
     pub payload: Vec<u8>,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Viewport {
-    pub columns: u16,
-    pub rows: u16,
-    pub width_pixels: u16,
-    pub height_pixels: u16,
-}
+pub use crate::pty::Viewport;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CleanupOptions {
@@ -132,7 +132,7 @@ impl Protocol {
         if &header[..4] != b"GWPT" || version != VERSION || correlation != 0 {
             return Err(ProtocolError::InvalidFrame);
         }
-        let limit = if kind == kind::WRITE {
+        let limit = if matches!(kind, kind::WRITE | kind::APP_WRITE) {
             RAW_LIMIT
         } else {
             CONTROL_LIMIT
@@ -176,6 +176,11 @@ impl Protocol {
         self.output.extend(header);
         self.output.extend(payload);
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn take_output(&mut self) -> Vec<u8> {
+        self.output.drain(..).collect()
     }
 
     pub fn has_output(&self) -> bool {
@@ -229,7 +234,7 @@ impl Protocol {
         encoder
             .map(3)?
             .str("version")?
-            .u32(1)?
+            .u16(VERSION)?
             .str("platform")?
             .str("posix")?
             .str("hostVersion")?
@@ -284,6 +289,10 @@ impl Protocol {
             .str("message")?
             .str(message)?;
         self.emit(kind::ERROR, correlation, &encoder.into_writer())
+    }
+
+    pub fn app_input(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {
+        self.emit(kind::APP_INPUT, 0, bytes)
     }
 
     pub fn output(&mut self, bytes: &[u8]) -> Result<(), ProtocolError> {

@@ -1,7 +1,7 @@
 use crate::protocol::{
     CleanupOptions, Protocol, ProtocolError, SignalRequest, SpawnRequest, Viewport, RAW_LIMIT,
 };
-use nix::pty::{openpty, Winsize};
+use crate::pty;
 use nix::sys::signal::Signal;
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{fork, ForkResult, Pid};
@@ -71,10 +71,32 @@ impl PreparedExec {
     }
 }
 
-struct PendingWrite {
-    correlation: u32,
+pub struct PendingWrite {
+    pub correlation: u32,
     data: Vec<u8>,
-    offset: usize,
+    pub offset: usize,
+}
+
+impl PendingWrite {
+    pub fn new(correlation: u32, data: Vec<u8>) -> Self {
+        Self {
+            correlation,
+            data,
+            offset: 0,
+        }
+    }
+
+    pub fn advance(&mut self, fd: &OwnedFd) -> nix::Result<bool> {
+        while self.offset < self.data.len() {
+            match nix::unistd::write(fd, &self.data[self.offset..]) {
+                Ok(0) | Err(nix::errno::Errno::EAGAIN) => return Ok(false),
+                Ok(n) => self.offset += n,
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(true)
+    }
 }
 
 pub struct Session {
@@ -104,6 +126,12 @@ impl Session {
         }
     }
 
+    pub fn adopt(&mut self, master: OwnedFd) -> Result<(), SessionError> {
+        set_nonblocking(master.as_raw_fd())?;
+        self.master = Some(master);
+        Ok(())
+    }
+
     pub fn poll_fd(&self) -> Option<i32> {
         self.master.as_ref().map(AsRawFd::as_raw_fd)
     }
@@ -123,28 +151,11 @@ impl Session {
         request: &SpawnRequest,
     ) -> Result<(), SessionError> {
         let mut prepared = PreparedExec::new(request)?;
-        let window = Winsize {
-            ws_row: request.viewport.rows,
-            ws_col: request.viewport.columns,
-            ws_xpixel: request.viewport.width_pixels,
-            ws_ypixel: request.viewport.height_pixels,
-        };
-        let pty = openpty(Some(&window), None)?;
+        let pty = pty::open(request.viewport)?;
         let (barrier_read, barrier_write) = pipe_cloexec()?;
         let (exec_error_read, exec_error_write) = pipe_cloexec()?;
 
         let slave_fd = pty.slave.as_raw_fd();
-        unsafe {
-            let mut attributes = std::mem::zeroed::<nix::libc::termios>();
-            if nix::libc::tcgetattr(slave_fd, &mut attributes) == 0 {
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                {
-                    attributes.c_iflag |= nix::libc::IUTF8;
-                }
-                nix::libc::tcsetattr(slave_fd, nix::libc::TCSANOW, &attributes);
-            }
-        }
-
         match unsafe { fork()? } {
             ForkResult::Child => unsafe {
                 nix::libc::close(pty.master.as_raw_fd());
@@ -152,7 +163,7 @@ impl Session {
                 nix::libc::close(exec_error_read.as_raw_fd());
 
                 if nix::libc::setsid() < 0
-                    || nix::libc::ioctl(slave_fd, nix::libc::TIOCSCTTY.into(), 0) < 0
+                    || nix::libc::ioctl(slave_fd, nix::libc::TIOCSCTTY as _, 0) < 0
                     || nix::libc::tcsetpgrp(slave_fd, nix::libc::getpid()) < 0
                     || nix::libc::dup2(slave_fd, nix::libc::STDIN_FILENO) < 0
                     || nix::libc::dup2(slave_fd, nix::libc::STDOUT_FILENO) < 0
@@ -197,8 +208,7 @@ impl Session {
                 drop(pty.slave);
                 drop(barrier_read);
                 drop(exec_error_write);
-                set_nonblocking(pty.master.as_raw_fd())?;
-                self.master = Some(pty.master);
+                self.adopt(pty.master)?;
                 self.cleanup = request.cleanup;
 
                 protocol.spawned(correlation, child.as_raw(), child.as_raw())?;
@@ -236,11 +246,7 @@ impl Session {
             return Err(io::Error::other("PTY input queue limit exceeded").into());
         }
         self.queued_bytes += data.len();
-        self.writes.push_back(PendingWrite {
-            correlation,
-            data,
-            offset: 0,
-        });
+        self.writes.push_back(PendingWrite::new(correlation, data));
         Ok(())
     }
 
@@ -249,36 +255,20 @@ impl Session {
             return Ok(());
         };
         while let Some(pending) = self.writes.front_mut() {
-            if pending.offset < pending.data.len() {
-                let bytes = &pending.data[pending.offset..];
-                // SAFETY: bytes is a live slice and master is owned by this session.
-                let written = unsafe {
-                    nix::libc::write(master.as_raw_fd(), bytes.as_ptr().cast(), bytes.len())
-                };
-                if written < 0 {
-                    let error = io::Error::last_os_error();
-                    if error.kind() == io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    if error.kind() == io::ErrorKind::WouldBlock {
-                        return Ok(());
-                    }
-                    self.cancel_writes(protocol)?;
-                    return Ok(());
+            let before = pending.offset;
+            let result = pending.advance(master);
+            self.queued_bytes -= pending.offset - before;
+            match result {
+                Err(_) => return self.cancel_writes(protocol),
+                Ok(false) => return Ok(()),
+                Ok(true) => {
+                    let completed = self.writes.pop_front().unwrap();
+                    protocol.ack(
+                        completed.correlation,
+                        crate::protocol::kind::WRITE,
+                        Some(completed.offset),
+                    )?;
                 }
-                if written == 0 {
-                    return Ok(());
-                }
-                pending.offset += written as usize;
-                self.queued_bytes -= written as usize;
-            }
-            if pending.offset == pending.data.len() {
-                let completed = self.writes.pop_front().unwrap();
-                protocol.ack(
-                    completed.correlation,
-                    crate::protocol::kind::WRITE,
-                    Some(completed.offset),
-                )?;
             }
         }
         Ok(())
@@ -315,15 +305,7 @@ impl Session {
             .as_ref()
             .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?
             .as_raw_fd();
-        let window = nix::libc::winsize {
-            ws_row: viewport.rows,
-            ws_col: viewport.columns,
-            ws_xpixel: viewport.width_pixels,
-            ws_ypixel: viewport.height_pixels,
-        };
-        if unsafe { nix::libc::ioctl(fd, nix::libc::TIOCSWINSZ, &window) } < 0 {
-            return Err(io::Error::last_os_error().into());
-        }
+        pty::resize(fd, viewport)?;
         Ok(())
     }
 
@@ -341,34 +323,30 @@ impl Session {
         Ok(())
     }
 
+    // Drain all currently readable output before acknowledging a local capture boundary.
     pub fn read_pty(&mut self, protocol: &mut Protocol) -> Result<(), SessionError> {
-        let Some(master) = self.master.as_ref() else {
-            return Ok(());
-        };
         let mut buffer = [0_u8; RAW_LIMIT];
-        let length = unsafe {
-            nix::libc::read(master.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len())
-        };
-        if length > 0 {
-            protocol.output(&buffer[..length as usize])?;
-        } else if length == 0
-            || (length < 0
-                && matches!(
-                    io::Error::last_os_error().raw_os_error(),
-                    Some(code) if code == nix::libc::EIO || code == nix::libc::EBADF
-                ))
-        {
-            self.master.take();
-            self.cancel_writes(protocol)?;
-            if !self.pty_eof {
-                protocol.pty_eof()?;
-                self.pty_eof = true;
+        while let Some(master) = &self.master {
+            match nix::unistd::read(master, &mut buffer) {
+                Ok(0) | Err(nix::errno::Errno::EIO | nix::errno::Errno::EBADF) => {
+                    self.master.take();
+                    self.cancel_writes(protocol)?;
+                    if !self.pty_eof {
+                        protocol.pty_eof()?;
+                        self.pty_eof = true;
+                    }
+                    break;
+                }
+                Ok(n) => {
+                    protocol.output(&buffer[..n])?;
+                    if !protocol.can_read_pty() || self.child.is_some() {
+                        break;
+                    }
+                }
+                Err(nix::errno::Errno::EINTR) => continue,
+                Err(nix::errno::Errno::EAGAIN) => break,
+                Err(error) => return Err(error.into()),
             }
-        } else if !matches!(
-            io::Error::last_os_error().kind(),
-            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-        ) {
-            return Err(io::Error::last_os_error().into());
         }
         Ok(())
     }

@@ -11,7 +11,7 @@ import {
 	type TerminalBackend,
 } from '../src/index.ts';
 import { normalizeViewport } from '../src/profile.ts';
-import { createTerminal } from '../src/index.ts';
+import { createTerminal, streams } from '../src/index.ts';
 import { withTerminal as withOperationTerminal } from '../src/effection/index.ts';
 import { initialScreen, screenRevision } from '../src/terminal/revision.ts';
 import { TerminalOutput } from '../src/terminal/output.ts';
@@ -181,7 +181,7 @@ test('local component sessions use the factory for output and resize and await c
 				released = true;
 			}
 		});
-	const terminal = await createTerminal({ backend });
+	const terminal = await createTerminal({ transport: streams(), backend });
 	try {
 		terminal.appIO.output.write('local');
 		expect(terminal.screen.getText()).toContain('local');

@@ -6,6 +6,7 @@ import '@ghostwright/ghostty/vitest';
 import {
 	createRecorder,
 	createTerminal,
+	streams,
 	replayRecording,
 	textLocator,
 	parseRecording,
@@ -24,6 +25,7 @@ native('replay a hyperlink after the app exits, including hover with no app inpu
 	let live: Buffer;
 	{
 		await using terminal = await createTerminal({
+			transport: streams(),
 			viewport: { columns: 12, rows: 2 },
 			extensions: [recorder],
 		});
@@ -77,6 +79,7 @@ native('replay a hyperlink after the app exits, including hover with no app inpu
 native('a replay resizes before painting a link on the second row', async () => {
 	const recorder = createRecorder();
 	await using terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 12, rows: 2 },
 		extensions: [recorder],
 	});
@@ -97,6 +100,7 @@ native('a replay resizes before painting a link on the second row', async () => 
 native('replay captures the hidden blink phase and respects a steady cursor', async () => {
 	const recorder = createRecorder();
 	await using terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 8, rows: 2 },
 		extensions: [recorder],
 	});
@@ -153,6 +157,7 @@ native('show the pointer TTY requests over each target, then click the link', as
 native('pointer overlays follow shape changes, presses, wheel gestures and resize', async () => {
 	const recorder = createRecorder();
 	await using terminal = await createTerminal({
+		transport: streams(),
 		viewport: { columns: 10, rows: 3 },
 		extensions: [recorder],
 	});
@@ -186,6 +191,7 @@ native(
 	async () => {
 		const recorder = createRecorder();
 		await using terminal = await createTerminal({
+			transport: streams(),
 			viewport: { columns: 10, rows: 3 },
 			extensions: [recorder],
 		});

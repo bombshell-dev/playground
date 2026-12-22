@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test';
 import { run } from 'effection';
 import {
 	createTerminal,
+	streams,
 	failedCapture,
 	textContains,
 	textLocator,
@@ -17,7 +18,7 @@ function bytes(event: IOEvent): string | undefined {
 }
 
 test('a capture shows what happened without exposing printable input by default', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	await t.keyboard.type('before');
 	t.appIO.output.write('Ready');
 	const clip = await t.capture(async ({ keyboard }) => {
@@ -53,7 +54,7 @@ test('a capture shows what happened without exposing printable input by default'
 });
 
 test('byte capture follows dispatch order and honors per-action redaction', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	t.appIO.output.write('\x1b[?2004h');
 	const clip = await t.capture({ input: 'bytes' }, async ({ keyboard }) => {
 		await keyboard.paste('ok');
@@ -73,7 +74,7 @@ test('byte capture follows dispatch order and honors per-action redaction', asyn
 });
 
 test('mouse reports, zero-byte hover, and resize stay ordered with application output', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	t.appIO.output.on('resize', () => t.appIO.output.write('resized'));
 	const clip = await t.capture({ input: 'bytes' }, async ({ mouse, resize }) => {
 		await mouse.hover({ column: 1, row: 1 });
@@ -105,7 +106,7 @@ test('mouse reports, zero-byte hover, and resize stay ordered with application o
 });
 
 test('automatic terminal replies are distinct from user actions', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const clip = await t.capture({ input: 'bytes' }, async ({ keyboard }) => {
 		t.appIO.output.write('Ready\x1b[6n');
 		await keyboard.press('Enter');
@@ -116,7 +117,7 @@ test('automatic terminal replies are distinct from user actions', async () => {
 });
 
 test('nested scopes have independent input policies and stop at the matching output', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const until = textLocator('Done').satisfies(textContains('Done'));
 	const outer = await t.capture(async ({ capture }) => {
 		return capture({ until, input: 'bytes' }, async ({ keyboard }) => {
@@ -161,7 +162,7 @@ test('Effection captures real PTY input and output', async () => {
 });
 
 test('failed captures retain input evidence in memory', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const failure = await t
 		.capture(
 			{ input: 'bytes', timeoutMs: 50, until: textLocator('Done').satisfies(textContains('Done')) },
@@ -175,7 +176,7 @@ test('failed captures retain input evidence in memory', async () => {
 });
 
 test('a Kitty image drop preserves the OSC 72 negotiation and binary payload in order', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const { input, output } = t.appIO;
 	const png =
 		'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -227,7 +228,7 @@ test('a Kitty image drop preserves the OSC 72 negotiation and binary payload in 
 });
 
 test('binary writes preserve dispatch boundaries and one action sequence', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const payload = Uint8Array.from({ length: 65_539 }, (_, i) => i % 256);
 	const received: Buffer[] = [];
 	t.appIO.input.on('data', (part: Buffer) => received.push(part));
@@ -253,7 +254,7 @@ test('binary writes preserve dispatch boundaries and one action sequence', async
 });
 
 test('the opt-in byte limit fails explicitly and leaves the terminal usable', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	t.appIO.input.on('data', () => {});
 	await expect(
 		t.capture({ input: 'bytes' }, ({ keyboard }) =>
@@ -265,7 +266,7 @@ test('the opt-in byte limit fails explicitly and leaves the terminal usable', as
 });
 
 test('timed capture keeps display frames independent of keyboard events', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const clip = await t.capture({ input: 'bytes' }, async ({ frame }) => {
 		await frame(0, () => t.appIO.output.write('A'));
 		await frame(100, ({ keyboard }) => keyboard.press('Enter'));
@@ -278,7 +279,7 @@ test('timed capture keeps display frames independent of keyboard events', async 
 });
 
 test('a capture cannot change a queued keystroke when the caller reuses its options', async () => {
-	await using t = await createTerminal();
+	await using t = await createTerminal({ transport: streams() });
 	const key = { key: 'Enter' };
 	const clip = await t.capture(({ keyboard }) => {
 		const sent = keyboard.press(key);

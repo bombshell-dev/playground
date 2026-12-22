@@ -1,4 +1,10 @@
-import { artifactRoot, PACKAGE_VERSION, readManifest, readVerifiedAsset } from './assets.ts';
+import {
+	artifactRoot,
+	PACKAGE_VERSION,
+	readManifest,
+	readVerifiedAsset,
+	verifyHostProtocol,
+} from './assets.ts';
 import { realpath } from 'node:fs/promises';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve, sep } from 'node:path';
@@ -112,7 +118,7 @@ export function target(os = process.platform, arch = process.arch): string {
 }
 /** Resolve and validate all required runtime assets. */
 export async function resolveAssets(
-	_options: TerminalLaunchOptions,
+	_options?: TerminalLaunchOptions,
 ): Promise<{ root: string; host: string; terminfo: string; wasm: string }> {
 	const terminfoPath =
 		process.platform === 'darwin' ? 'terminfo/78/xterm-ghostty' : 'terminfo/x/xterm-ghostty';
@@ -137,7 +143,8 @@ export async function resolveAssets(
 				key: `artifacts/${terminfoPath}`,
 			},
 		]) {
-			await readVerifiedAsset(path, lock.artifacts[key]?.sha256);
+			const bytes = await readVerifiedAsset(path, lock.artifacts[key]?.sha256);
+			if (path === rh) verifyHostProtocol(bytes);
 		}
 		return { root: rr, host: rh, terminfo, wasm };
 	} catch (cause) {

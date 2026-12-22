@@ -1,60 +1,87 @@
 import { createScope, suspend, useAbortSignal, useScope, type Scope } from 'effection';
+import { applicationRunner, type RunApplication } from './terminal/application.ts';
 import { TerminalSession } from './terminal/session.ts';
-import type { TerminalLaunchOptions, TerminalOptions } from './types.ts';
+import type { EmulatorOptions, TerminalLaunchOptions, TerminalOptions } from './types.ts';
 import { AsyncExecution, asyncCapture, type AsyncCapture, useSession } from './execution.ts';
 import { recordFailure, recordSuccess } from './tracing/outcome.ts';
 import { SessionClosedError } from './errors.ts';
 import type { AppIO } from './terminal/in-process.ts';
 export type { AppIO } from './terminal/in-process.ts';
 
-/** Shared test capabilities, including the child passed to a local capture. */
-export interface InProcessExecution extends Pick<
+type Display = Pick<
 	AsyncExecution,
-	| 'screen'
-	| 'keyboard'
-	| 'mouse'
-	| 'waitFor'
-	| 'resize'
-	| 'execute'
-	| 'revisions'
-	| 'history'
-	| 'graphics'
-	| 'signal'
-> {
+	'screen' | 'waitFor' | 'resize' | 'revisions' | 'history' | 'graphics' | 'signal'
+>;
+
+export interface EmulatorExecution extends Display {
+	/** Apply VT output synchronously. Terminal replies have no application to receive them. */
+	write(data: string | Uint8Array): void;
+	capture: AsyncCapture<EmulatorExecution>;
+}
+
+export interface Emulator extends EmulatorExecution, AsyncDisposable {
+	close(): Promise<void>;
+}
+
+export interface InProcessExecution
+	extends Display, Pick<AsyncExecution, 'keyboard' | 'mouse' | 'execute'> {
 	capture: AsyncCapture<InProcessExecution>;
 }
 
 export interface InProcessTerminal extends InProcessExecution, AsyncDisposable {
 	readonly appIO: AppIO;
 	/** Start an application loop and join it during disposal. */
-	run(body: () => Promise<unknown> | void): void;
+	readonly run: RunApplication;
 	close(): Promise<void>;
 }
 
-function localExecution(execution: AsyncExecution): InProcessExecution {
+function display(execution: AsyncExecution): Display {
 	return {
 		screen: execution.screen,
-		keyboard: execution.keyboard,
-		mouse: execution.mouse,
 		waitFor: execution.waitFor,
 		resize: execution.resize,
-		execute: execution.execute,
 		revisions: execution.revisions,
 		history: execution.history,
 		graphics: execution.graphics,
 		signal: execution.signal,
+	};
+}
+
+function emulatorExecution(execution: AsyncExecution): EmulatorExecution {
+	return {
+		...display(execution),
+		write(data) {
+			execution.signal.throwIfAborted();
+			execution.session.feed(data);
+		},
+		capture: asyncCapture(execution, emulatorExecution),
+	};
+}
+
+function localExecution(execution: AsyncExecution): InProcessExecution {
+	return {
+		...display(execution),
+		keyboard: execution.keyboard,
+		mouse: execution.mouse,
+		execute: execution.execute,
 		capture: asyncCapture(execution, localExecution),
 	};
 }
 
-/** Connect directly to a component or CLI through isolated Node streams. */
-export async function createTerminal(options: TerminalOptions = {}): Promise<InProcessTerminal> {
-	const { session, connection } = await TerminalSession.connect(options);
+function own(
+	session: TerminalSession,
+	appSignal?: AbortSignal,
+): AsyncDisposable & {
+	execution: AsyncExecution;
+	close(): Promise<void>;
+} {
+	const controller = new AbortController();
+	const signal = appSignal ?? controller.signal;
 	const scope = createScope();
-	const { appIO, run } = connection;
-	const execution = new AsyncExecution({ session, scope, signal: appIO.signal });
+	const execution = new AsyncExecution({ session, scope, signal });
 	let closing: Promise<void> | undefined;
 	const dispose = async (): Promise<void> => {
+		if (!appSignal) controller.abort(new SessionClosedError('Emulator closed'));
 		try {
 			await session.close();
 		} finally {
@@ -62,12 +89,26 @@ export async function createTerminal(options: TerminalOptions = {}): Promise<InP
 		}
 	};
 	const close = (): Promise<void> => (closing ??= Promise.resolve().then(dispose));
+	return { execution, close, [Symbol.asyncDispose]: close };
+}
+
+/** Feed output directly into the VT engine, without starting an application. */
+export async function createEmulator(options: EmulatorOptions = {}): Promise<Emulator> {
+	const session = await TerminalSession.emulate(options);
+	const { execution, ...lifetime } = own(session);
+	return { ...emulatorExecution(execution), ...lifetime };
+}
+
+/** Connect an application through a private PTY by default. Pass transport: streams() for isolated streams. */
+export async function createTerminal(options: TerminalOptions = {}): Promise<InProcessTerminal> {
+	const { session, connection } = await TerminalSession.connect(options);
+	const { appIO } = connection;
+	const { execution, ...lifetime } = own(session, appIO.signal);
 	return {
 		...localExecution(execution),
 		appIO,
-		run,
-		close,
-		[Symbol.asyncDispose]: close,
+		run: applicationRunner(connection),
+		...lifetime,
 	};
 }
 

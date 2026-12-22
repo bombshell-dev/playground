@@ -4,7 +4,7 @@ import { expect, test } from 'vitest';
 import 'ghostwright/vitest';
 import { createUI } from '@clack/ui';
 import { panels } from './fixtures/panels.ts';
-import { createTerminal, withTerminal } from 'ghostwright';
+import { createTerminal, streams, withTerminal } from 'ghostwright';
 import { clackTtyExtension, locator } from '@ghostwright/clack-tty';
 import { semantic } from '@ghostwright/clack-tty/render';
 
@@ -22,7 +22,10 @@ test('a component renders directly into the terminal without metadata', async ()
 });
 
 test('the panel DOM runs directly on injected streams', async () => {
-	await using terminal = await createTerminal({ extensions: [clackTtyExtension()] });
+	await using terminal = await createTerminal({
+		transport: streams(),
+		extensions: [clackTtyExtension()],
+	});
 	const { appIO, screen, keyboard, waitFor } = terminal;
 	terminal.run(() => panels({ ...appIO, extensions: [semantic()] }));
 

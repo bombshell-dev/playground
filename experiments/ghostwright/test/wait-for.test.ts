@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createTerminal, launchTerminal } from '../src/index.ts';
+import { createTerminal, streams, launchTerminal } from '../src/index.ts';
 
 const options = {
 	command: process.execPath,
@@ -231,7 +231,7 @@ for (const value of [-1, Infinity, NaN, 2_147_483_648]) {
 }
 
 test('settled absence rechecks a changed screen before returning frozen evidence', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	const {
 		appIO: { output },
 		screen,
@@ -262,7 +262,7 @@ test('settled absence rechecks a changed screen before returning frozen evidence
 });
 
 test('the wait deadline includes visual settlement', async () => {
-	await using terminal = await createTerminal();
+	await using terminal = await createTerminal({ transport: streams() });
 	terminal.appIO.output.write('Ready');
 	await expect(
 		terminal.screen.findByText('Ready', { settleMs: 1000, timeoutMs: 10 }),

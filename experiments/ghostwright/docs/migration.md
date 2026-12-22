@@ -52,6 +52,17 @@ A query result keeps the cells it saw. To follow a changing control, reuse a loc
 
 ## Connect an app directly
 
-If the app accepts streams, create a terminal with `await using terminal = await createTerminal()` and start the app with `terminal.run(() => main(terminal.appIO))`. The same screen, keyboard, and mouse calls apply. Use a PTY when testing process exit, signals, or kernel TTY behavior.
+**Breaking change** — `createTerminal()` now opens a private PTY. The app
+still runs in the test process with `terminal.run(() => main(terminal.appIO))`.
+The kernel echoes input and buffers it until Enter unless the app enables
+raw mode. Wait for a visible change with `await screen.findByText('Ready')`
+after writing output or sending input.
+
+- For the previous behavior, import `streams` from `ghostwright` and pass
+  `{ transport: streams() }`. This also works on Windows and without host
+  execution permission.
+- For synchronous renderer tests, use `createEmulator()` and call
+  `emulator.write(bytes)`.
+- For process exit or signals, use `launchTerminal()`.
 
 [Try the theme picker](../examples/in-process/theme.test.ts) or [register terminal matchers](test-runners.md) with Jest or Vitest.

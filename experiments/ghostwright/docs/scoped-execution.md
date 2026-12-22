@@ -153,8 +153,9 @@ A parent with bytes enabled can therefore see input from a nested capture.
 Inputs are capped at 10,000 events and 4 MiB of retained payload per scope.
 
 Output includes the display bytes in base64 in either mode. Registered
-private OSC descriptions are excluded. An application can echo sensitive
-input or display a secret. Treat the exchange as sensitive. The separate
+private OSC descriptions are excluded. The default PTY echoes typed text
+until the app enables raw mode. Even redacted input can appear in a
+recording as visible output. Treat the exchange as sensitive. The separate
 PTY diagnostic trace can also contain unredacted input by default.
 Use `trace: 'off'` at launch to disable that trace.
 
@@ -166,18 +167,21 @@ The HTML viewer and `recording.json` do not embed this input log.
 ### Run a deterministic animation
 
 Use `animate` when the application lets the test advance its clock.
-This example assumes `drawAt` paints the application at an absolute
-time in milliseconds and sends its output to the terminal.
+Here `drawAt` returns the VT bytes for an absolute time in milliseconds.
 
 ```ts
-import { animate } from 'ghostwright';
+import { animate, createEmulator, type EmulatorExecution } from 'ghostwright';
 
-const slide = animate({ durationMs: 500, fps: 64 }, ({ screen }, { timeMs }) => {
-	drawAt(timeMs);
-	return screen.getByText('Save').bounds.column;
-});
+await using emulator = await createEmulator();
+const slide = animate(
+	{ durationMs: 500, fps: 64 },
+	({ screen, write }: EmulatorExecution, { timeMs }) => {
+		write(drawAt(timeMs));
+		return screen.getByText('Save').bounds.column;
+	},
+);
 
-const clip = await terminal.capture(slide);
+const clip = await emulator.capture(slide);
 expect(clip.value).toHaveLength(33);
 expect(clip.value.at(-1)).toBe(2);
 ```
@@ -193,6 +197,11 @@ Ghostwright awaits each draw and records its result in order, including
 draws without output. It does not sleep or advance a real PTY's clock.
 Use `animate` from `ghostwright/effection` with generator actions and
 `yield* terminal.capture(slide)` for the same schedule.
+
+A private PTY adds a trip through the kernel. Capture drains application
+writes before the baseline, each frame mark and normal callback completion.
+For a key-driven redraw, wait for the expected screen change inside the
+frame. The app may still be processing a keystroke when the write completes.
 
 ### Choose individual frames
 
@@ -304,7 +313,7 @@ last available frame. Several actions can share a draw.
 
 The HTML includes named keys and modifiers. Printable keys, typed text
 and pastes appear as Key, Typing and Paste, even with `input: 'bytes'`.
-The application can still echo input to the screen.
+The PTY or application can still echo input to the screen.
 
 ### Keep a replay open while iterating
 
@@ -375,7 +384,7 @@ policy. Existing trace-only sessions retain their original layout.
 - **Recording JSON.** Replay needs earlier output to restore the cursor,
   styles and unchanged cells. The marks select which draws to show.
   Anyone with this JSON can read earlier display output, even erased text.
-  Keyboard input is excluded, but output echoed by an application remains.
+  Keyboard input is excluded, but output echoed by the PTY or app remains.
 - **Offline HTML.** At export, Ghostwright replays the events through its
   terminal emulator and embeds the selected cell grids. The browser draws
   text with local fonts and approximates block shapes with CSS. With native

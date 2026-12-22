@@ -1,4 +1,42 @@
-# Historical Ghostwright performance report
+# Ghostwright performance
+
+## In-process theme picker
+
+On Linux x64, a private PTY added 11–24 ms to the median time for this
+short test. Most of the difference came from opening and closing the host.
+Use a PTY for interactive tests where the kernel can change what the app
+receives. Isolated streams are a faster choice for component tests.
+
+| Runtime      | Transport | Open | First key to highlight | Close | Total | Total p95 |
+| ------------ | --------- | ---: | ---------------------: | ----: | ----: | --------: |
+| Node 24.22.0 | Streams   |  3.0 |                    4.6 |   0.6 |  23.8 |      31.3 |
+| Node 24.22.0 | PTY       | 14.6 |                    5.5 |   3.7 |  41.6 |      50.2 |
+| Bun 1.3.9    | Streams   | 10.6 |                    5.6 |   0.5 |  33.8 |      40.5 |
+| Bun 1.3.9    | PTY       | 19.1 |                    9.7 |   5.4 |  57.3 |      68.4 |
+| Deno 2.8.3   | Streams   |  3.2 |                    4.9 |   0.6 |  25.2 |      31.7 |
+| Deno 2.8.3   | PTY       | 12.9 |                    5.2 |   3.6 |  36.5 |      49.7 |
+
+Times are milliseconds. Each column gives the median except the final
+column, which gives the 95th percentile. The [benchmark](scripts/benchmark-transports.ts)
+runs the same 52×9 picker in both modes. It alternates order, discards four
+warm-up pairs and measures 40 pairs per runtime. The total includes terminal
+creation, the initial draw, two ArrowDown keys, confirmation with Enter,
+screen checks and cleanup. First key measures the time from pressing
+ArrowDown until the new row is bold. These are local measurements from
+December 22, 2026. They exclude test runner startup.
+
+From a built checkout in `experiments/ghostwright`, run
+
+```sh
+node --no-addons scripts/benchmark-transports.ts
+bun scripts/benchmark-transports.ts
+deno run --no-config --node-modules-dir=manual --allow-read --allow-env \
+  --allow-run="$PWD/artifacts/pty-host-linux-x64" scripts/benchmark-transports.ts
+```
+
+Select the matching host path for other platforms.
+
+## Historical Ghostwright performance report
 
 Measured 2026-07-14 on macOS arm64, Bun 1.3.9, Node 22.21.1, with the bundled Darwin arm64 host and pinned `libghostty-vt` WASM. Run with:
 
