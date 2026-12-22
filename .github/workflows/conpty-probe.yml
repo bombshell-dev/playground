@@ -44,6 +44,8 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o .cache/probe/conpty.zip https://api.nuget.org/v3-flatcontainer/microsoft.windows.console.conpty/1.25.260303002-preview/microsoft.windows.console.conpty.1.25.260303002-preview.nupkg
           echo '7e477694e4095717c29725f7191ef13a5dda125e3a4d28a5fcc765a13dc9d967  .cache/probe/conpty.zip' | sha256sum --check
-          unzip -j .cache/probe/conpty.zip runtimes/win-x64/native/conpty.dll build/native/runtimes/x64/OpenConsole.exe -d native/conpty/target/debug
+          pwsh -NoProfile -Command 'Expand-Archive -Path .cache/probe/conpty.zip -DestinationPath .cache/probe/conpty'
+          cp .cache/probe/conpty/runtimes/win-x64/native/conpty.dll native/conpty/target/debug/
+          cp .cache/probe/conpty/build/native/runtimes/x64/OpenConsole.exe native/conpty/target/debug/
           echo "GW_PROBE_PINNED=1" >> "$GITHUB_ENV"
       - run: node --experimental-transform-types --test --test-reporter=spec --test-timeout=15000 native/conpty/contract.mjs
