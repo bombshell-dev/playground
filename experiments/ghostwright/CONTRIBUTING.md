@@ -14,13 +14,15 @@ node --test first-test.mjs runtime-smoke.mjs
 ```
 
 GitHub Actions builds the Apple Silicon and Intel PTY hosts on macOS.
-Linux restores their executable permissions, builds the Linux x64 host
-and the shared WASM engine, verifies the binaries and packs one archive.
-Fresh Windows and macOS runners install that exact archive without a
-repository checkout. All runners test the readline example, mouse input,
-styled queries, resize and recording replay. Linux and both macOS runners
-also run the default private PTY and launch commands. Windows tests the
-explicit streams transport and checks that the default raises
+The Linux x64 runner cross-compiles the Linux ARM64 host with Rust's
+`rust-lld`, builds the x64 host and shared WASM engine, then runs
+`pnpm verify:release` to check all four hosts before packing one archive.
+
+Fresh Linux ARM64, Windows and macOS runners install that exact archive
+without a repository checkout. All runners test the readline example, mouse
+input, styled queries, resize and recording replay. Both Linux and macOS
+architectures also run the default private PTY and launch commands. Windows
+tests the explicit streams transport and checks that the default raises
 `GW_UNSUPPORTED_PLATFORM` until there is a ConPTY host.
 
 ## Publish a GitHub preview

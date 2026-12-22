@@ -155,8 +155,7 @@ If your runtime lacks `await using`, call `close()` in `finally`.
 Deno needs read access to package assets and permission to run the PTY
 host and inherit environment variables.
 
-The preview bundles PTY hosts for Linux x64 and Intel and Apple Silicon
-Macs. On Linux arm64, [build locally](CONTRIBUTING.md#build-from-source).
+The preview bundles PTY hosts for Linux and macOS on x64 and ARM64.
 On Windows, use `streams()` or `createEmulator()`.
 
 [Examples](examples/) · [Test runners](docs/test-runners.md) ·

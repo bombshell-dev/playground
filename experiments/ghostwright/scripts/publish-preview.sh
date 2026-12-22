@@ -20,7 +20,7 @@ node node_modules/ghostwright/examples/first-test.mjs
 \`\`\`
 
 The same archive supports stream tests on Windows, macOS and Linux.
-PTY hosts are included for Linux x64 and both Intel and Apple Silicon Macs.
+PTY hosts are included for Linux and macOS on x64 and ARM64.
 
 SHA-256: \`$digest\`
 EOF

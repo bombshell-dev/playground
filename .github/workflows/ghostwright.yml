@@ -76,7 +76,13 @@ jobs:
             deno 2.8.3
             zig 0.17.0
       - run: pnpm install --frozen-lockfile
-      - run: rustup target add x86_64-unknown-linux-musl
+      - run: rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+      - name: Cross-compile the Linux ARM64 PTY host
+        working-directory: experiments/ghostwright
+        env:
+          GHOSTWRIGHT_RUST_TARGET: aarch64-unknown-linux-musl
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: rust-lld
+        run: bun run build:host:rust
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: needs.macos-hosts.result == 'success'
         with:
@@ -95,6 +101,10 @@ jobs:
       - name: Test streams, PTYs and runner integrations
         working-directory: experiments/ghostwright
         run: pnpm test
+      - name: Verify all four PTY hosts before packing
+        if: needs.macos-hosts.result == 'success'
+        working-directory: experiments/ghostwright
+        run: pnpm verify:release
       - name: Test the packaged preview with Node and Deno outside the workspace
         working-directory: experiments/ghostwright
         run: bash scripts/pack-preview.sh --deno
@@ -215,7 +225,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, macos-26, macos-26-intel]
+        os: [ubuntu-24.04-arm, windows-2025, macos-26, macos-26-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     steps:
