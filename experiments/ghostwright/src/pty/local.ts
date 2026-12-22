@@ -20,6 +20,7 @@ export class Pty {
 	readonly #host: SidecarClient;
 	readonly stopInput: () => void;
 	#mode?: Promise<void>;
+	#writing?: Promise<void>;
 
 	constructor(host: SidecarClient, size: Size) {
 		this.#host = host;
@@ -43,8 +44,9 @@ export class Pty {
 		this.input = input;
 		this.output = Object.assign(
 			new Output({
-				write(chunk: Buffer, _encoding, done) {
-					void writeOutput(host, chunk).then(() => done(), done);
+				write: (chunk: Buffer, _encoding, done) => {
+					this.#writing = writeOutput(host, chunk);
+					void this.#writing.then(() => done(), done);
 				},
 			}),
 			size,
@@ -74,7 +76,10 @@ export class Pty {
 
 	async flush(): Promise<void> {
 		// First cross the Writable queue, then drain the PTY master before the host ACK.
-		if (this.output.writableEnded && !this.output.writableFinished)
+		if (this.output.destroyed) {
+			// destroy() drops queued chunks, but the host still owns the current write.
+			await this.#writing;
+		} else if (this.output.writableEnded && !this.output.writableFinished)
 			await finished(this.output, { cleanup: true });
 		else if (this.output.writableLength)
 			await new Promise<void>((resolve, reject) =>

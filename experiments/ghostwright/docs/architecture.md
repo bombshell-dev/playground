@@ -69,6 +69,8 @@ updates the emulator, changes the kernel window size, then updates
 `output.columns` and `output.rows` and emits a local resize event.
 
 The application uses Node-compatible streams with no native file descriptors.
+As with Node stdin, calling `input.resume()` before attaching a reader can
+discard input. The isolated `streams()` adapter buffers those early bytes.
 Closing the terminal aborts the app, stops new input and sends EOF. The
 connection gives the app one second to finish cleanup and drain its final
 output. Cleanup errors reach the owner through `close()`. If the deadline
@@ -179,7 +181,8 @@ input. The Writable sends one `APP_WRITE` at a time and the host resumes
 partial writes when the slave becomes writable. `SET_RAW` takes a boolean.
 At a capture boundary Ghostwright waits for queued writes, then sends
 `FLUSH`. The host drains readable master bytes before acknowledging the
-request. Applications may still produce more output after processing input.
+request. A full queue of 1,024 pending flushes returns `GW_BACKPRESSURE`.
+Applications may still produce more output after processing input.
 
 The spawn barrier establishes and reports trusted PID/process-group information before application code can create descendants. Exec confirmation completes the public spawn operation.
 

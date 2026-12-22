@@ -27,9 +27,16 @@ impl Local {
         match frame.kind {
             kind::SET_RAW if frame.payload.len() == 1 => {
                 let mut settings = self.original.clone();
-                if minicbor::decode::<bool>(&frame.payload)
-                    .map_err(crate::protocol::ProtocolError::from)?
-                {
+                let Ok(raw) = minicbor::decode::<bool>(&frame.payload) else {
+                    protocol.error(
+                        frame.sequence,
+                        "GW_PROTOCOL",
+                        "SET_RAW expects a boolean",
+                        false,
+                    )?;
+                    return Ok(());
+                };
+                if raw {
                     cfmakeraw(&mut settings);
                     // Node's setRawMode changes input while preserving newline processing.
                     settings.output_flags = self.original.output_flags;

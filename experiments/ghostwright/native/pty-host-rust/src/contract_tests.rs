@@ -75,12 +75,17 @@ fn malformed_spawn_is_rejected() {
     assert!(decode_spawn(&[0xa0]).is_err());
 }
 
-#[test]
-fn flush_waits_for_output_capacity() {
+fn local_host() -> crate::Host {
     let mut host = crate::Host::new();
     let pair = crate::pty::open(Default::default()).unwrap();
     host.session.adopt(pair.master).unwrap();
     host.local = Some(crate::local::Local::new(pair.slave).unwrap());
+    host
+}
+
+#[test]
+fn flush_waits_for_output_capacity() {
+    let mut host = local_host();
     let chunk = vec![0; crate::protocol::RAW_LIMIT];
     while host.protocol.can_read_pty() {
         host.protocol.output(&chunk).unwrap();
@@ -97,4 +102,42 @@ fn flush_waits_for_output_capacity() {
     host.drain_output().unwrap();
     assert!(host.flushes.is_empty());
     assert!(host.protocol.has_output());
+}
+
+fn assert_error(host: &mut crate::Host, code: &str) {
+    let output = host.protocol.take_output();
+    assert_eq!(&output[6..8], &kind::ERROR.to_le_bytes());
+    let mut response = minicbor::Decoder::new(&output[HEADER_SIZE..]);
+    response.map().unwrap();
+    assert_eq!(response.str().unwrap(), "code");
+    assert_eq!(response.str().unwrap(), code);
+}
+
+#[test]
+fn malformed_raw_mode_does_not_terminate_the_host() {
+    let mut host = local_host();
+    let closed = host
+        .command(crate::protocol::Frame {
+            kind: kind::SET_RAW,
+            sequence: 1,
+            payload: vec![0xff],
+        })
+        .unwrap();
+    assert!(!closed);
+    assert_error(&mut host, "GW_PROTOCOL");
+}
+
+#[test]
+fn full_flush_queue_reports_backpressure() {
+    let mut host = local_host();
+    host.flushes = (1..=1024).collect();
+    let closed = host
+        .command(crate::protocol::Frame {
+            kind: kind::FLUSH,
+            sequence: 1025,
+            payload: vec![],
+        })
+        .unwrap();
+    assert!(!closed);
+    assert_error(&mut host, "GW_BACKPRESSURE");
 }

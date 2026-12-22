@@ -178,6 +178,11 @@ impl Protocol {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub fn take_output(&mut self) -> Vec<u8> {
+        self.output.drain(..).collect()
+    }
+
     pub fn has_output(&self) -> bool {
         !self.output.is_empty()
     }

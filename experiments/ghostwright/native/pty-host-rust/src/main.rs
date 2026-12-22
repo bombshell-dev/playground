@@ -56,9 +56,18 @@ impl Host {
                     .unwrap()
                     .command(frame, &mut self.protocol)?;
             }
-            kind::FLUSH if self.local.is_some() && self.flushes.len() < 1024 => {
-                self.flushes.push(frame.sequence);
-                self.drain_output()?;
+            kind::FLUSH if self.local.is_some() => {
+                if self.flushes.len() >= 1024 {
+                    self.protocol.error(
+                        frame.sequence,
+                        "GW_BACKPRESSURE",
+                        "PTY flush queue limit exceeded",
+                        false,
+                    )?;
+                } else {
+                    self.flushes.push(frame.sequence);
+                    self.drain_output()?;
+                }
             }
             kind::SPAWN if self.state == HostState::Ready => {
                 let request = match decode_spawn(&frame.payload) {

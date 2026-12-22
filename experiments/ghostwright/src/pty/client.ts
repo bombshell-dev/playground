@@ -163,14 +163,17 @@ export class SidecarClient {
 			);
 		}
 	}
-	#fail(error: Error): void {
-		if (this.#closed) return;
-		this.#closed = true;
+	#rejectPending(error: Error): void {
 		for (const p of this.#pending.values()) {
 			clearTimeout(p.timer);
 			p.reject(error);
 		}
 		this.#pending.clear();
+	}
+	#fail(error: Error): void {
+		if (this.#closed) return;
+		this.#closed = true;
+		this.#rejectPending(error);
 		this.#emit('fatal', error);
 		// A killed sidecar cannot run Rust Drop. Own this last-resort cleanup here.
 		if (
@@ -272,6 +275,7 @@ export class SidecarClient {
 			await this.request(FrameKind.CLOSE, undefined, false, timeout);
 		} finally {
 			this.#closed = true;
+			this.#rejectPending(new SidecarExitedError('PTY host is closed'));
 			this.#child.stdin.end();
 			const timer = setTimeout(() => this.#child.kill('SIGKILL'), timeout ?? this.commandTimeoutMs);
 			try {

@@ -208,4 +208,12 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 		await t.close();
 		assert.match(t.screen.getText(), /Done/);
 	});
+
+	test('an application can destroy output while a PTY write is pending', async () => {
+		const terminal = await createTerminal();
+		terminal.appIO.output.write('hello');
+		terminal.appIO.output.destroy();
+		await terminal.close();
+		assert.match(terminal.screen.getText(), /hello/);
+	});
 });
