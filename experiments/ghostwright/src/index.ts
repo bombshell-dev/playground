@@ -1,3 +1,4 @@
+export type { Application, ApplicationIO } from './terminal/application.ts';
 export { streams, pty, type TerminalTransport } from './terminal/in-process.ts';
 export { openPty, type Pty } from './pty/local.ts';
 export { animate, type AnimationOptions, type AnimationFrame } from './animation.ts';

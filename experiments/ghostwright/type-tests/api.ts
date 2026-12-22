@@ -90,3 +90,22 @@ ui.capture({ until: field.satisfies(textContains('done')) }, async (capture) => 
 	await capture.keyboard.type('hello');
 	void signal;
 });
+
+async function* frames(): AsyncGenerator<string, void, number> {
+	const time = yield 'initial';
+	yield String(time);
+}
+// @ts-expect-error Automatic execution cannot supply a required delta.
+local.run(frames);
+// @ts-expect-error Ordinary callbacks have no checkpoints to step through.
+local.run(async () => {}, { manual: true });
+const animation = local.run(frames, { manual: true });
+const initial: Promise<string> = animation.ready;
+const next: Operation<string> = animation.next(250);
+// @ts-expect-error The generator receives a numeric delta.
+animation.next('250');
+// @ts-expect-error The generator requires a delta.
+animation.next();
+void [initial, next];
+const regular: void = local.run(async () => {});
+void regular;

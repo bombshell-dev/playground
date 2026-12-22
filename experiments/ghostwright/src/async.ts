@@ -1,4 +1,5 @@
 import { createScope, suspend, useAbortSignal, useScope, type Scope } from 'effection';
+import { applicationRunner, type RunApplication } from './terminal/application.ts';
 import { TerminalSession } from './terminal/session.ts';
 import type { EmulatorOptions, TerminalLaunchOptions, TerminalOptions } from './types.ts';
 import { AsyncExecution, asyncCapture, type AsyncCapture, useSession } from './execution.ts';
@@ -30,7 +31,7 @@ export interface InProcessExecution
 export interface InProcessTerminal extends InProcessExecution, AsyncDisposable {
 	readonly appIO: AppIO;
 	/** Start an application loop and join it during disposal. */
-	run(body: (io: AppIO) => Promise<unknown> | void): void;
+	readonly run: RunApplication;
 	close(): Promise<void>;
 }
 
@@ -106,10 +107,7 @@ export async function createTerminal(options: TerminalOptions = {}): Promise<InP
 	return {
 		...localExecution(execution),
 		appIO,
-		run(body) {
-			appIO.signal.throwIfAborted();
-			connection.track(Promise.resolve().then(() => body(appIO)));
-		},
+		run: applicationRunner(connection),
 		...lifetime,
 	};
 }
