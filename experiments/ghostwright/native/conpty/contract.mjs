@@ -90,7 +90,7 @@ test('measure Kitty graphics and pixel size queries through the OS terminal', as
 	const result = await terminal.process.waitForExit();
 	assert.equal(result.exitCode, 0);
 	const raw = Buffer.from(terminal.screen.rawOutput()).toString();
-	const image = await terminal.graphics.inspectImage(42);
+	const image = await checkImage(terminal);
 	const report = {
 		kittyBytes: raw.includes('\x1b_G'),
 		kittyImage: Boolean(image),
@@ -103,9 +103,6 @@ test('measure Kitty graphics and pixel size queries through the OS terminal', as
 	assert.ok(
 		report.visible.includes('reply=' + Buffer.from('\x1b[6;19;9t\x1b[4;228;540t').toString('hex')),
 	);
-	if (process.platform === 'linux') {
-		assert.ok(report.kittyImage);
-	}
 });
 
 test('send Kitty APC directly through the console without Node', async (t) => {
@@ -120,9 +117,21 @@ test('send Kitty APC directly through the console without Node', async (t) => {
 	assert.ok(terminal.screen.getByText('before'));
 	assert.ok(terminal.screen.getByText('after'));
 	const raw = Buffer.from(terminal.screen.rawOutput()).toString();
-	const image = await terminal.graphics.inspectImage(42);
+	const image = await checkImage(terminal);
 	t.diagnostic(
 		JSON.stringify({ directConsole: true, kittyImage: Boolean(image), raw: raw.slice(-512) }),
 	);
-	if (process.platform === 'linux') assert.ok(image);
 });
+
+async function checkImage(terminal) {
+	const image = await terminal.graphics.inspectImage(42);
+	// The system ConPTY build varies by Windows release. Record that result,
+	// and require byte-for-byte image fidelity on the two known transports.
+	if (!image && process.platform === 'win32' && !process.env.GW_PROBE_PINNED) return;
+	assert.ok(image, 'The Kitty image did not reach Ghostty');
+	assert.equal(image.width, 1);
+	assert.equal(image.height, 1);
+	assert.equal(image.format, 'rgb');
+	assert.deepEqual(await terminal.graphics.copyImageData(42), Uint8Array.of(255, 0, 0));
+	return image;
+}
