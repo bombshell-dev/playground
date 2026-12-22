@@ -18,9 +18,32 @@ dependency. See [setup](#setup) to run them or [replay a CI run](#replay-a-ci-ru
 
 ## Start with one frame
 
-[Draw a box](test/renderer.test.ts) and write the bytes to `appIO.output`.
+[Draw a box](test/renderer.test.ts) and feed the frame to a Ghostwright
+emulator with `emulator.write(frame.output)`.
 Check the picture and all four edge colors at the expected coordinates.
 Using a fixed rectangle here catches a box that moved or changed size.
+
+## Step through a transition
+
+Both [transition tests](test/transition.test.ts) send Enter through a PTY.
+TTY decodes the key and moves “Save” across a 20-column track. With
+`terminal.run(slider)`, the slider advances its own clock until TTY finishes
+animating. In manual mode the test supplies time in 64 steps per second
+and checks columns 0, 8 and 16 at the start, midpoint and end.
+
+```ts
+const app = terminal.run(slider, { manual: true });
+await app.ready;
+
+const slide = animate({ durationMs: 500, fps: 64 }, async ({ screen }, { nextDeltaMs }) => {
+	await app.next(nextDeltaMs);
+	return screen.getByText('Save').bounds.column;
+});
+```
+
+TTY advances the clock after painting. The last step passes zero to paint
+the endpoint. Ghostwright drains output before each step resolves, so the
+test can read the screen even when two draws look identical.
 
 ## Review a whole frame
 
@@ -89,6 +112,7 @@ test uses the same locator for the terminal cells and the desktop pointer.
 ```ts
 const recorder = createRecorder();
 await using terminal = await createTerminal({
+	transport: streams(),
 	viewport: { columns: 40, rows: 5 },
 	extensions: [recorder],
 });

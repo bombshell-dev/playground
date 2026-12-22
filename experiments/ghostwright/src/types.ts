@@ -1,4 +1,3 @@
-import type { Pty } from './pty/local.ts';
 import type { TerminalTransport } from './terminal/in-process.ts';
 import type { RecordingRenderer } from './tracing/recording.ts';
 import type { KeyboardMiddleware } from './operations.ts';
@@ -134,19 +133,10 @@ export type EmulatorOptions = Pick<
 >;
 /** Connect a local application through streams or a private PTY. */
 export type TerminalOptions = EmulatorOptions &
-	Pick<TerminalLaunchOptions, 'keyboardMiddleware'> &
-	(
-		| {
-				/** Defaults to pty(). Pass streams() to run without a native host. */
-				transport?: TerminalTransport;
-				pty?: never;
-		  }
-		| {
-				/** Attach an existing private PTY and inherit its viewport. */
-				pty?: Pty;
-				transport?: never;
-		  }
-	);
+	Pick<TerminalLaunchOptions, 'keyboardMiddleware'> & {
+		/** Defaults to pty(). Pass streams() to run without a native host. */
+		transport?: TerminalTransport;
+	};
 /** Zero-based terminal coordinates measured in cells. */
 export interface Point {
 	column: number;

@@ -263,39 +263,26 @@ export class TerminalSession {
 		options: TerminalOptions,
 	): Promise<{ session: TerminalSession; connection: InProcessConnection }> {
 		assertSupportedRuntime();
-		const { pty, transport, ...config } = options;
-		if (pty && transport !== undefined)
-			throw new InvalidOptionsError('Choose either transport or an open PTY');
+		const { transport, ...config } = options;
 		if (
 			transport !== undefined &&
 			(typeof transport !== 'object' ||
 				(transport?.name !== 'streams' && transport?.name !== 'pty'))
 		)
 			throw new InvalidOptionsError('Expected a streams() or pty() transport');
-		if (
-			pty &&
-			config.viewport &&
-			!isDeepStrictEqual(pty.viewport, normalizeViewport(config.viewport))
-		)
-			throw new InvalidOptionsError('Terminal viewport must match the open PTY');
-		const session = new TerminalSession({
-			...config,
-			viewport: pty?.viewport ?? config.viewport,
-			trace: 'off',
-		});
+		const session = new TerminalSession({ ...config, trace: 'off' });
 		let sequence = 0;
 		const connection = await session.#initialize(async () => {
-			const owned =
-				!pty && transport?.name !== 'streams' ? await openPty(session.#viewport) : undefined;
+			const viewport = session.#viewport;
+			const pty = transport?.name === 'streams' ? undefined : await openPty(viewport);
 			try {
 				return new InProcessConnection({
-					viewport: session.#viewport,
+					viewport,
 					receive: (bytes) => session.#output(bytes, ++sequence),
-					pty: owned ?? pty,
-					close: () => session.close(),
+					pty,
 				});
 			} catch (error) {
-				await owned?.close();
+				pty?.destroy();
 				throw error;
 			}
 		});

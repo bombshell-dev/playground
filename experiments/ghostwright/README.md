@@ -30,8 +30,8 @@ The moving preview URL can change and invalidate an existing lockfile.
 The archive includes Ghostty's WASM engine for in-process tests.
 The workflow tests this same archive on Linux x64, Windows x64, and both
 Apple Silicon and Intel Macs. It bundles PTY hosts for Linux x64 and both
-Mac architectures. On Windows use `createTerminal()` and `appIO`. Launching
-a Windows command needs a ConPTY host, which Ghostwright doesn't have yet.
+Mac architectures. On Windows use `createTerminal({ transport: streams() })`
+or `createEmulator()`. Ghostwright doesn't have a ConPTY host yet.
 For Linux arm64, [build locally](CONTRIBUTING.md#build-from-source).
 
 ## Run the examples
@@ -47,7 +47,7 @@ bun run setup
 pnpm build
 ```
 
-Try both connections with one command.
+Try the picker with both transports and launch a separate CLI with one command.
 
 ```sh
 bun test examples/in-process/theme.test.ts examples/async/simple-cli.test.ts
@@ -62,9 +62,14 @@ see [artifact retention and history](docs/scoped-execution.md#keep-a-replay-open
 
 ## Test a TUI in process
 
-Pass `terminal.appIO` to any app that accepts Node streams. Each test has its own input, output, and terminal state. Your process keeps its own stdin and stdout.
+On Linux and macOS, `createTerminal()` opens a private PTY by default.
+The kernel handles raw mode, line editing and echo. The app runs in your
+test process and receives ordinary Node streams through `terminal.appIO`.
 
-Here’s the [theme picker](examples/in-process/theme.ts) above. All three names are always on screen, so the test checks **which one is bold** before pressing Enter.
+The [theme picker](examples/in-process/theme.ts) used to forget to enable
+raw mode. With isolated streams, ArrowDown moved the selection immediately.
+With the PTY, the kernel echoed `^[[B` and buffered the key until Enter.
+This test catches that bug by checking the bold row **before** pressing Enter.
 
 ```ts
 import { expect, test } from 'vitest';
@@ -81,15 +86,80 @@ test('apply a theme', async () => {
 	await screen.findByText('Midnight', selected);
 	await keyboard.press('ArrowDown');
 	await screen.findByText('Lagoon', selected);
-	await keyboard.press('ArrowDown');
-	await screen.findByText('Orchid', selected);
 	await keyboard.press('Enter');
-
-	expect(await screen.findByText('Applied Orchid')).toBeVisible();
+	expect(await screen.findByText('Applied Lagoon')).toBeVisible();
 });
 ```
 
-`terminal.run` starts the app in the background. The app reads `appIO.input`, writes to `appIO.output`, and can stop on `appIO.signal`. On disposal, Ghostwright aborts the signal, ends input, and gives the app one second to finish cleanup.
+A PTY starts with echo and line buffering enabled. Apps that handle
+individual keys should call `input.setRawMode(true)` and restore the previous
+mode on exit. Output arrives asynchronously. Wait for the expected change
+with `screen.findByText()` before inspecting a frame.
+
+If the host is unavailable, opening the terminal fails. For Windows,
+restricted environments or tests that need synchronous writes, import
+`streams` from `ghostwright` and use `createTerminal({ transport: streams() })`.
+The [picker test](examples/in-process/theme.test.ts) runs with both
+`pty()` and `streams()`. [Compare their cost](PERFORMANCE.md#in-process-theme-picker).
+
+`terminal.run` starts the app in the background. On disposal, Ghostwright
+aborts `appIO.signal`, ends input and gives the app one second to finish.
+The bundled Rust host owns both PTY descriptors. Use `launchTerminal()`
+when the app needs a native file descriptor, a controlling terminal, OS
+signals or process isolation. See the [connection details](docs/architecture.md).
+
+### Step through an application
+
+By default, `terminal.run(app)` starts the app and continues through every
+draw. Each async generator yield flushes output to the screen and resumes
+with `undefined`. The app controls its own timing.
+
+Pass `{ manual: true }` to pause the same generator after each draw.
+`app.ready` gives you the first yield. `app.next(value)` sends a value back
+and waits for the next yield. Both wait for the application's output to
+reach the screen, so you can inspect the frame immediately.
+
+```ts
+const app = terminal.run<string, string>(
+	async function* ({ output }) {
+		output.write('Ready');
+		const label = yield 'initial';
+		output.write('\r' + label);
+		yield 'complete';
+	},
+	{ manual: true },
+);
+
+await app.ready;
+await app.next('Saved');
+expect(terminal.screen.getByText('Saved')).toBeVisible();
+```
+
+See [how to wait for input and capture frames](docs/interaction-recipes.md#step-through-a-draw)
+or the [TTY transition test](../../packages/tty/test/transition.test.ts).
+
+### Test a renderer directly
+
+When you already have the bytes a renderer produced, feed them to Ghostty.
+Each write updates the screen before it returns.
+
+```ts
+import { createEmulator } from 'ghostwright';
+
+await using emulator = await createEmulator({ viewport: { columns: 20, rows: 3 } });
+emulator.write('\x1b[1mSave');
+emulator.screen.getByText('Save', { style: { bold: true } });
+
+const clip = await emulator.capture(async ({ frame }) => {
+	await frame(0, () => {});
+	await frame(125, ({ write }) => write('\rSaved'));
+});
+```
+
+`createEmulator()` accepts strings and byte arrays. It supports resize,
+locators, history, graphics and capture. It starts no app or PTY, so it has
+no keyboard or mouse and discards replies to terminal queries. See the
+[volume slider](examples/capture/animation.test.ts) for a complete test.
 
 ## Compare a screen across runs
 
@@ -193,6 +263,7 @@ const recorder = createRecorder();
 {
 	await using terminal = await createTerminal({ extensions: [recorder] });
 	terminal.appIO.output.write('see docs now');
+	await terminal.screen.findByText('docs');
 	await terminal.mouse.hover(textLocator('docs'), { control: true });
 }
 
@@ -212,7 +283,7 @@ and mouse gestures. For an exact emulator match, use
 you can replay the same recording on different backends.
 
 The recorder excludes keyboard input and private extension descriptions.
-**Output may still echo secrets.** Only replay trusted recordings.
+**The PTY echoes input by default.** Echoed text is part of recorded output. Only replay trusted recordings.
 See [recording semantics](docs/architecture.md#display-recordings).
 
 ### Step through a recording
@@ -222,15 +293,15 @@ and includes playback speed, a frame slider and a cell color inspector.
 
 ```ts
 import { writeFile } from 'node:fs/promises';
-import { createRecorder, createTerminal } from 'ghostwright';
+import { createRecorder, createEmulator } from 'ghostwright';
 import { renderRecordingHtml } from 'ghostwright/viewer';
 
 const recorder = createRecorder();
-await using terminal = await createTerminal({ extensions: [recorder] });
-terminal.appIO.output.write('Waiting');
+await using terminal = await createEmulator({ extensions: [recorder] });
+terminal.write('Waiting');
 recorder.markFrame(0);
 recorder.markFrame(125); // The second draw emitted no bytes.
-terminal.appIO.output.write('\rReady  ');
+terminal.write('\rReady  ');
 recorder.markFrame(250);
 
 const html = await renderRecordingHtml(recorder.snapshot(), { title: 'Loading' });

@@ -8,20 +8,26 @@ Pass your project's `@std/expect` to `withTerminalMatchers` once in a shared tes
 
 ```ts
 import { expect as base } from 'jsr:@std/expect@1';
-import { createTerminal } from 'ghostwright';
+import { createEmulator } from 'ghostwright';
 import { withTerminalMatchers } from 'ghostwright/deno';
 
 const expect = withTerminalMatchers(base);
 
 Deno.test('the status is green and bold', async () => {
-	await using terminal = await createTerminal();
-	terminal.appIO.output.write('\x1b[1;32mReady\x1b[0m');
+	await using terminal = await createEmulator();
+	terminal.write('\x1b[1;32mReady\x1b[0m');
 	const status = terminal.screen.getByText('Ready');
 	expect(status).toHaveStyle({ bold: true, foreground: 'palette:2' });
 });
 ```
 
 With the preview installed in `node_modules`, run `deno test --allow-read --node-modules-dir=manual`. The adapter provides the region matchers below. For screen snapshots, pass `formatScreenSnapshot(screen)` from `ghostwright/matchers` to your snapshot assertion.
+
+For the default `createTerminal()` connection, Deno also needs `--allow-env` and
+permission to run the host for your platform, for example
+`--allow-run=./node_modules/ghostwright/artifacts/pty-host-linux-x64`.
+The [private PTY test](../test/runner-fixtures/deno-pty.fixture.mts) uses
+the same packaged host as Node and Bun.
 
 ## Vitest and Jest
 
@@ -51,12 +57,12 @@ This test uses a fixed viewport so changes to the layout show up in review.
 ```ts
 import { expect, test } from 'vitest';
 import 'ghostwright/vitest';
-import { createTerminal } from 'ghostwright';
+import { createEmulator } from 'ghostwright';
 
 test('the status is green and bold', async () => {
-	await using terminal = await createTerminal({ viewport: { columns: 12, rows: 2 } });
-	const { appIO, screen } = terminal;
-	appIO.output.write('\x1b[1;32mReady\x1b[0m');
+	await using terminal = await createEmulator({ viewport: { columns: 12, rows: 2 } });
+	const { write, screen } = terminal;
+	write('\x1b[1;32mReady\x1b[0m');
 
 	expect(screen).toMatchScreenSnapshot('status');
 });
@@ -106,6 +112,7 @@ import { test } from 'ghostwright/vitest';
 test('component renders', async ({ createTerminal }) => {
 	const { appIO, screen } = await createTerminal();
 	appIO.output.write('Ready');
+	await screen.findByText('Ready');
 	expect(screen).toMatchTextSnapshot();
 });
 

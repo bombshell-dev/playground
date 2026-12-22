@@ -136,14 +136,12 @@ export class InProcessConnection {
 		viewport,
 		receive,
 		pty: pair,
-		close,
 	}: {
 		viewport: Required<Viewport>;
 		receive(bytes: Uint8Array): void;
 		pty?: Pty;
-		close(): Promise<void>;
 	}) {
-		pair?.attach({ receive, fail: this.#fail, close });
+		pair?.attach(receive, this.#fail);
 		this.#transport = pair ?? new Streams(viewport, receive);
 		const { input, output } = this.#transport;
 		this.appIO = Object.freeze({ input, output, signal: this.#controller.signal });

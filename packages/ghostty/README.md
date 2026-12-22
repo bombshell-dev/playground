@@ -110,6 +110,7 @@ test('holding the link modifier underlines docs', async () => {
 	const { appIO, mouse, screen } = terminal;
 	appIO.output.write('see \x1b]8;;https://example.com/docs\x07docs\x1b]8;;\x07 now');
 
+	await screen.findByText('docs');
 	const modifier = process.platform === 'darwin' ? { super: true } : { control: true };
 	await mouse.hover(textLocator('docs'), modifier);
 	await expect(screen).toMatchScreenshot('hovered-link');

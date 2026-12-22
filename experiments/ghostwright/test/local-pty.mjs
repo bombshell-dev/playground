@@ -5,9 +5,7 @@ import {
 	failedRecording,
 	createTerminal,
 	launchTerminal,
-	openPty,
 	pty as privatePty,
-	streams,
 	replayRecording,
 	textLocator,
 	textContains,
@@ -47,8 +45,7 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 	});
 
 	test('the theme picker highlights Lagoon before Enter and restores line mode afterward', async () => {
-		await using pty = await openPty(viewport);
-		await using terminal = await createTerminal({ pty });
+		await using terminal = await createTerminal({ viewport });
 		const { appIO, keyboard, screen } = terminal;
 		terminal.run(() => chooseTheme(appIO));
 
@@ -58,7 +55,7 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 		await screen.findByText('Lagoon', selected);
 		await keyboard.press('Enter');
 		await screen.findByText('Applied Lagoon');
-		assert.equal(pty.input.isRaw, false);
+		assert.equal(appIO.input.isRaw, false);
 	});
 
 	test('createTerminal defaults to kernel echo and line buffering until the app enables raw mode', async () => {
@@ -128,8 +125,7 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 	});
 
 	test('the PTY supplies the viewport, reports resize and delivers emulator replies', async () => {
-		await using pty = await openPty(viewport);
-		await using t = await createTerminal({ pty });
+		await using t = await createTerminal({ viewport });
 		const { input, output } = t.appIO;
 		assert.equal(t.screen.current().viewport.columns, 52);
 		input.setRawMode(true);
@@ -137,12 +133,11 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 		output.once('resize', () => output.write(output.getWindowSize().join('x') + '\x1b[6n'));
 		await t.resize({ columns: 30, rows: 6 });
 		await t.screen.findByText('30x6' + Buffer.from('\x1b[1;5R').toString('hex'));
-		assert.equal(pty.viewport.columns, 30);
+		assert.equal(output.columns, 30);
 	});
 
 	test('the application can restore the screen during close, even after a large write', async () => {
-		await using pty = await openPty(viewport);
-		await using t = await createTerminal({ pty });
+		await using t = await createTerminal({ viewport });
 		const { output, signal } = t.appIO;
 		t.run(async () => {
 			output.write('Ready');
@@ -155,9 +150,8 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 	});
 
 	test('a blocked keyboard write can be cancelled without losing the terminal', async () => {
-		await using pty = await openPty();
-		await using t = await createTerminal({ pty });
-		pty.input.setRawMode(true);
+		await using t = await createTerminal();
+		t.appIO.input.setRawMode(true);
 		await assert.rejects(
 			t.capture(
 				{ timeoutMs: 50, until: textLocator('Never').satisfies(textContains('Never')) },
@@ -167,40 +161,12 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 			),
 			{ code: 'GW_CAPTURE_TIMEOUT' },
 		);
-		pty.output.write('Still open');
+		t.appIO.output.write('Still open');
 		await t.screen.findByText('Still open');
 	});
 
-	test('a PTY has one owner and a failed attachment leaves it available', async () => {
-		await using pty = await openPty(viewport);
-		await assert.rejects(createTerminal({ pty, transport: streams() }), {
-			code: 'GW_INVALID_OPTIONS',
-		});
-		await assert.rejects(createTerminal({ pty, viewport: { columns: 10, rows: 2 } }), {
-			code: 'GW_INVALID_OPTIONS',
-		});
-		await using t = await createTerminal({ pty });
-		await assert.rejects(createTerminal({ pty }), { code: 'GW_INVALID_OPTIONS' });
-		pty.output.write('Still mine');
-		await t.screen.findByText('Still mine');
-		await pty.close();
-		assert.ok(t.signal.aborted);
-		assert.ok(pty.input.destroyed && pty.output.destroyed);
-		await assert.rejects(createTerminal({ pty }), { code: 'GW_SESSION_CLOSED' });
-	});
-
-	test('an unattached PTY closes independently and cannot be reused', async () => {
-		const pty = await openPty();
-		assert.throws(() => pty.output.write('Too early'), { code: 'GW_INVALID_OPTIONS' });
-		await pty.close();
-		await pty.close();
-		assert.ok(pty.input.destroyed);
-		await assert.rejects(createTerminal({ pty }), { code: 'GW_SESSION_CLOSED' });
-	});
-
 	test('each draw captures its own output, including a held frame', async () => {
-		await using pty = await openPty(viewport);
-		await using terminal = await createTerminal({ pty });
+		await using terminal = await createTerminal({ viewport });
 		const { output } = terminal.appIO;
 		output.write('Ready');
 		const clip = await terminal.capture(async ({ frame }) => {
@@ -217,8 +183,7 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 	});
 
 	test('the last write is visible in a failed capture', async () => {
-		await using pty = await openPty(viewport);
-		await using terminal = await createTerminal({ pty });
+		await using terminal = await createTerminal({ viewport });
 		const failure = new Error('failed draw');
 		await assert.rejects(
 			terminal.capture(() => {
@@ -232,13 +197,12 @@ describe('in-process PTY', { skip: process.platform === 'win32' }, () => {
 	});
 
 	test('an application waiting on input EOF can write its final frame', async () => {
-		await using pty = await openPty();
-		await using t = await createTerminal({ pty });
+		await using t = await createTerminal();
 		t.run(async () => {
-			pty.input.on('data', () => {});
-			pty.output.write('Ready');
-			await new Promise((resolve) => pty.input.once('end', resolve));
-			pty.output.write('Done');
+			t.appIO.input.on('data', () => {});
+			t.appIO.output.write('Ready');
+			await new Promise((resolve) => t.appIO.input.once('end', resolve));
+			t.appIO.output.write('Done');
 		});
 		await t.screen.findByText('Ready');
 		await t.close();
