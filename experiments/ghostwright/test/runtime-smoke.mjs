@@ -95,3 +95,26 @@ test('the package can run an application on a private PTY', async (t) => {
 	assert.ok(events[first.eventCount - 1].screen.lines[0].text.startsWith('First'));
 	assert.ok(events[last.eventCount - 1].screen.lines[0].text.startsWith('Final'));
 });
+
+test('the packaged host preserves newlines between manual draws in raw mode', onUnix, async (t) => {
+	const terminal = await createTerminal({ viewport: { columns: 10, rows: 2 } });
+	t.after(() => terminal.close());
+	const app = terminal.run(
+		async function* ({ input, output }) {
+			input.setRawMode(true);
+			try {
+				output.write('A\n');
+				yield;
+				output.write('B');
+				yield;
+			} finally {
+				input.setRawMode(false);
+			}
+		},
+		{ manual: true },
+	);
+
+	await app.ready;
+	await app.next();
+	assert.equal(terminal.screen.getByText('B').bounds.column, 0);
+});
