@@ -32,15 +32,37 @@ test('Enter slides Save halfway across the track in 250 ms', async () => {
 	expect(clip.value[32]).toBe(16);
 });
 
+test('Enter uses the new track width after a resize', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 20, rows: 1 } });
+	const app = terminal.run(slider, { manual: true });
+	await app.ready;
+
+	await terminal.resize({ columns: 36, rows: 1 });
+	await terminal.keyboard.press('Enter');
+
+	await app.next(250);
+	expect(terminal.screen.getByText('Save').bounds.column).toBe(0);
+	await app.next(250);
+	expect(terminal.screen.getByText('Save').bounds.column).toBe(16);
+	await app.next(0);
+	expect(terminal.screen.getByText('Save').bounds.column).toBe(32);
+});
+
 async function* slider({ input, output }: AppIO): AsyncGenerator<void, void, number | undefined> {
 	const tty = await createTerm({ width: output.columns, height: output.rows });
 	const parser = await createInput();
 
-	function draw(width: number, nextDeltaMs = 1000 / 64): boolean {
+	let expanded = false;
+
+	function draw(nextDeltaMs = 1000 / 64): boolean {
 		const frame = tty.render(
 			[
 				open('track', {
-					layout: { width: fixed(width), height: fixed(1), alignX: 'right' },
+					layout: {
+						width: fixed(expanded ? output.columns : 4),
+						height: fixed(1),
+						alignX: 'right',
+					},
 					transition: { duration: 0.5, easing: 'linear', properties: ['width'] },
 				}),
 				text('Save'),
@@ -52,20 +74,29 @@ async function* slider({ input, output }: AppIO): AsyncGenerator<void, void, num
 		return frame.animating;
 	}
 
+	function resize(): void {
+		tty.update([{ type: 'resize', width: output.columns, height: output.rows }]);
+		// Resizing clears TTY's previous layout. Repaint it before the next transition.
+		draw(0);
+	}
+
 	const wasRaw = input.isRaw;
 	input.setRawMode(true);
+	output.on('resize', resize);
 	try {
-		draw(4, 0);
+		draw(0);
 		let delta = yield;
 		for await (const bytes of input.iterator({ destroyOnReturn: false })) {
 			const { events } = parser.scan(bytes);
 			if (!events.some((event) => event.type === 'keydown' && event.key === 'Enter')) continue;
 
-			while (draw(output.columns, delta)) delta = yield;
+			expanded = true;
+			while (draw(delta)) delta = yield;
 			yield;
 			return;
 		}
 	} finally {
+		output.off('resize', resize);
 		input.setRawMode(wasRaw);
 	}
 }

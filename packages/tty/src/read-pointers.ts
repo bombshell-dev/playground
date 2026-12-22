@@ -19,7 +19,7 @@ export async function* readPointers(
 	}
 
 	const wasRaw = input.isRaw ?? false;
-	input.setRawMode?.(true);
+	if (!wasRaw) input.setRawMode?.(true);
 	try {
 		for await (const bytes of input.iterator({ destroyOnReturn: false })) {
 			for (const event of scan(bytes)) {
@@ -34,6 +34,6 @@ export async function* readPointers(
 		}
 	} finally {
 		clearTimeout(timeout);
-		input.setRawMode?.(wasRaw);
+		if (!wasRaw) input.setRawMode?.(false);
 	}
 }

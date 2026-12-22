@@ -19,11 +19,11 @@ import { readPointers } from './read-pointers.ts';
 
 interface PointerDemo {
 	readonly frame: RenderResult;
-	run(): Promise<void>;
+	run(): AsyncGenerator<void, void, void>;
 }
 
 interface Streams {
-	input: Readable;
+	input: Readable & { isRaw?: boolean; setRawMode?(raw: boolean): unknown };
 	output: Writable & { columns: number; rows: number };
 }
 
@@ -69,14 +69,16 @@ export async function createPointerDemo({ input, output }: Streams): Promise<Poi
 		if (frame.output.length) output.write(Buffer.from(frame.output));
 	}
 
-	async function run(): Promise<void> {
-		output.write(modes.apply);
-		output.write(Buffer.from(frame.output));
+	async function* run(): AsyncGenerator<void, void, void> {
+		const wasRaw = input.isRaw ?? false;
+		input.setRawMode?.(true);
 		try {
+			output.write(modes.apply);
+			output.write(Buffer.from(frame.output));
+			yield;
+
 			for await (const pointer of readPointers(input, parser)) {
 				draw(pointer);
-				if (!frame.events.length) continue;
-
 				for (const event of frame.events) {
 					if (event.id !== 'left' && event.id !== 'right') continue;
 					const label = event.id === 'left' ? 'Left' : 'Right';
@@ -84,9 +86,11 @@ export async function createPointerDemo({ input, output }: Streams): Promise<Poi
 					if (event.type === 'pointerleave' && hovered === label) hovered = 'None';
 					if (event.type === 'pointerclick') clicked = label;
 				}
-				draw(pointer);
+				if (frame.events.length) draw(pointer);
+				yield;
 			}
 		} finally {
+			input.setRawMode?.(wasRaw);
 			output.write(modes.revert);
 		}
 	}

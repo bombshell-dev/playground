@@ -71,14 +71,53 @@ test('pressing one box and releasing over the other clicks neither', async () =>
 	await using terminal = await createTerminal();
 	const { appIO, mouse, screen } = terminal;
 	const demo = await createPointerDemo(appIO);
-	terminal.run(demo.run);
-	await screen.findByText('Clicked: None');
+	const app = terminal.run(demo.run, { manual: true });
+	await app.ready;
 
 	await mouse.down(element(demo.frame, 'left'));
-	await screen.findByText('Hovered: Left');
-	await mouse.up(element(demo.frame, 'right'));
+	await app.next();
+	expect(screen.getByText('Hovered: Left')).toBeVisible();
 
-	// Wait for the release to reach the app before checking the click status.
-	await screen.findByText('Hovered: Right');
+	await mouse.up(element(demo.frame, 'right'));
+	await app.next();
+	expect(screen.getByText('Hovered: Right')).toBeVisible();
+	expect(screen.getByText('Clicked: None')).toBeVisible();
+});
+
+test('a single click highlights the box before activating it', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 25, rows: 6 } });
+	const { appIO, mouse, screen } = terminal;
+	const demo = await createPointerDemo(appIO);
+	const app = terminal.run(demo.run, { manual: true });
+	await app.ready;
+
+	const left = element(demo.frame, 'left');
+	await mouse.click(left);
+	expect(screen.getByText('Hovered: None')).toBeVisible();
+
+	await app.next();
+	expect(screen.getByText('Hovered: Left')).toBeVisible();
+	expect(screen.getByText('Clicked: None')).toBeVisible();
+	expect(screen.getBy(left)).toHaveEdgeStyle('top', { foreground: '#00d7ff' });
+
+	await app.next();
+	expect(screen.getByText('Clicked: Left')).toBeVisible();
+	expect(screen.getBy(left)).toHaveEdgeStyle('top', { foreground: '#5fff87' });
+});
+
+test('dragging from one box to the other clicks neither', async () => {
+	await using terminal = await createTerminal({ viewport: { columns: 25, rows: 6 } });
+	const { appIO, mouse, screen } = terminal;
+	const demo = await createPointerDemo(appIO);
+	const app = terminal.run(demo.run, { manual: true });
+	await app.ready;
+
+	await mouse.drag(element(demo.frame, 'left'), element(demo.frame, 'right'));
+
+	await app.next();
+	expect(screen.getByText('Hovered: Left')).toBeVisible();
+	await app.next();
+	expect(screen.getByText('Hovered: Right')).toBeVisible();
+	await app.next();
 	expect(screen.getByText('Clicked: None')).toBeVisible();
 });
