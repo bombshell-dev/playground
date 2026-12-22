@@ -22,6 +22,17 @@ const cursor = defineScreenLocator('cursor cell', (screen) => [
 ]);
 void createTerminal({ transport: streams() });
 void createTerminal({ transport: pty() });
+const grid = { columns: 80, rows: 24 };
+void createTerminal({ viewport: { ...grid, cellWidth: 9, cellHeight: 19 } });
+void ui.resize({ widthPixels: 720, heightPixels: 456 });
+void ui.resize({ widthPixels: 720, heightPixels: 456, cellWidth: 9, cellHeight: 19 });
+const mixed = { ...grid, widthPixels: 720, heightPixels: 456 };
+// @ts-expect-error A viewport chooses a grid or a pixel area.
+void createTerminal({ viewport: mixed });
+// @ts-expect-error A grid cannot also specify a pixel width.
+void ui.resize({ ...grid, widthPixels: 720 });
+// @ts-expect-error Pixel areas need both dimensions.
+void ui.resize({ widthPixels: 720 });
 // @ts-expect-error A transport must be constructed before passing it to a terminal.
 void createTerminal({ transport: pty });
 declare const local: InProcessTerminal;

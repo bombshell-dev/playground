@@ -11,12 +11,13 @@ import { resolve, sep } from 'node:path';
 import {
 	ReservedEnvironmentError,
 	CoordinateRangeError,
+	InvalidOptionsError,
 	UnsupportedPlatformError,
 	AssetIntegrityError,
 	DenoPermissionError,
 	LaunchError,
 } from './errors.ts';
-import type { TerminalLaunchOptions, Viewport } from './types.ts';
+import type { ResolvedViewport, TerminalLaunchOptions, Viewport } from './types.ts';
 
 export const RESERVED_ENVIRONMENT = [
 	'TERM',
@@ -56,32 +57,66 @@ export function assertSupportedRuntime(): void {
 	if (runtime.name === 'node' && !versionAtLeast(runtime.version, [22, 0]))
 		throw new LaunchError(`Ghostwright requires Node 22 or newer; found ${process.versions.node}`);
 }
-/** Normalize a partial viewport to required dimensions with defaults. */
-export function normalizeViewport(input?: Viewport): Required<Viewport> {
-	const columns = input?.columns ?? 80,
-		rows = input?.rows ?? 24;
-	if (
-		!Number.isInteger(columns) ||
-		!Number.isInteger(rows) ||
-		columns <= 0 ||
-		rows <= 0 ||
-		columns > 65535 ||
-		rows > 65535
-	)
-		throw new CoordinateRangeError(`Invalid viewport ${columns}x${rows}`);
-	const widthPixels = input?.widthPixels ?? columns * 10,
-		heightPixels = input?.heightPixels ?? rows * 20;
-	if (
-		!Number.isInteger(widthPixels) ||
-		!Number.isInteger(heightPixels) ||
-		widthPixels <= 0 ||
-		heightPixels <= 0 ||
-		widthPixels > 65535 ||
-		heightPixels > 65535
-	)
-		throw new CoordinateRangeError(`Invalid pixel viewport ${widthPixels}x${heightPixels}`);
-	return { columns, rows, widthPixels, heightPixels };
+
+/** Choose a grid or a pixel area. A resize keeps the previous cell metrics. */
+export function normalizeViewport(
+	input: Viewport = { columns: 80, rows: 24 },
+	previous?: Required<ResolvedViewport>,
+): Required<ResolvedViewport> {
+	const { columns, rows, widthPixels, heightPixels } = input;
+	const cellWidth = input.cellWidth ?? previous?.cellWidth ?? 10;
+	const cellHeight = input.cellHeight ?? previous?.cellHeight ?? 20;
+	if (columns !== undefined || rows !== undefined) {
+		if (widthPixels !== undefined || heightPixels !== undefined)
+			throw new InvalidOptionsError('Use either columns and rows or widthPixels and heightPixels');
+		if (columns === undefined || rows === undefined)
+			throw new InvalidOptionsError('A grid requires both columns and rows');
+		return validateViewport({
+			columns,
+			rows,
+			cellWidth,
+			cellHeight,
+			widthPixels: columns * cellWidth,
+			heightPixels: rows * cellHeight,
+		});
+	}
+	if (widthPixels === undefined || heightPixels === undefined)
+		throw new InvalidOptionsError('A pixel area requires both widthPixels and heightPixels');
+	return validateViewport({
+		columns: Math.floor(widthPixels / cellWidth),
+		rows: Math.floor(heightPixels / cellHeight),
+		widthPixels,
+		heightPixels,
+		cellWidth,
+		cellHeight,
+	});
 }
+
+/** Backends and saved recordings carry both the grid and the PTY window. */
+export function validateViewport(viewport: ResolvedViewport): Required<ResolvedViewport> {
+	const { columns, rows, widthPixels, heightPixels } = viewport;
+	const cellWidth = viewport.cellWidth ?? Math.floor(widthPixels / columns);
+	const cellHeight = viewport.cellHeight ?? Math.floor(heightPixels / rows);
+	if (!validDimension(columns) || !validDimension(rows))
+		throw new CoordinateRangeError(`Invalid viewport ${columns}x${rows}`);
+	if (
+		!validDimension(widthPixels) ||
+		!validDimension(heightPixels) ||
+		!validDimension(cellWidth) ||
+		!validDimension(cellHeight) ||
+		columns * cellWidth > widthPixels ||
+		rows * cellHeight > heightPixels
+	)
+		throw new CoordinateRangeError(
+			`Invalid pixel viewport ${widthPixels}x${heightPixels} for ${cellWidth}x${cellHeight} cells`,
+		);
+	return { columns, rows, widthPixels, heightPixels, cellWidth, cellHeight };
+}
+
+function validDimension(value: number): boolean {
+	return Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
 /** Build the environment object with ghostwright terminal profile variables. */
 export function profileEnvironment(
 	explicit: Readonly<Record<string, string>> | undefined,

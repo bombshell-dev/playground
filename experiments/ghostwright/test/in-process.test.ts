@@ -53,6 +53,21 @@ test('the application sees resize after the emulator and can redraw immediately'
 	expect(screen.getByText('28x6').text()).toBe('28x6');
 });
 
+test('a pixel change emits resize once even if the grid stays the same', async () => {
+	const area = { widthPixels: 110, heightPixels: 134 };
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { ...area, cellWidth: 9, cellHeight: 19 },
+	});
+	let changes = 0;
+	terminal.appIO.output.on('resize', () => changes++);
+	await terminal.resize(area);
+	expect(changes).toBe(0);
+	await terminal.resize({ ...area, widthPixels: 111 });
+	expect(changes).toBe(1);
+	expect(terminal.screen.current().viewport.heightPixels).toBe(134);
+});
+
 test('capture subscribes before local input, retains intermediate output and releases the child', async () => {
 	await using terminal = await createTerminal({ transport: streams() });
 	const { input, output } = terminal.appIO;
@@ -100,6 +115,63 @@ test('wheel and click resolve the target again and respect application mouse rep
 			'\x1b[<64;2;1M\x1b[<64;2;1M\x1b[<67;6;3M\x1b[<65;1;2M\x1b[<0;6;3M\x1b[<0;6;3m',
 		),
 	);
+});
+
+test('size replies exclude spare pixels outside the text grid', async () => {
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { widthPixels: 110, heightPixels: 134, cellWidth: 9, cellHeight: 19 },
+	});
+	const { input, output } = terminal.appIO;
+	let replies = '';
+	input.on('data', (bytes) => (replies += bytes.toString()));
+	output.write('\x1b[16t\x1b[14t');
+	await terminal.waitFor(() => expect(replies).toBe('\x1b[6;19;9t\x1b[4;133;108t'));
+});
+
+test('pixel mouse reports follow the center of the target cell across resizes', async () => {
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 12, rows: 7, cellWidth: 9, cellHeight: 19 },
+	});
+	const { input, output } = terminal.appIO;
+	const point = { column: 2, row: 1 };
+	output.write('\x1b[?1000h\x1b[?1016h');
+	await terminal.mouse.down(point);
+	expect(input.read().toString()).toBe('\x1b[<0;23;29M');
+
+	await terminal.resize({ columns: 12, rows: 7, cellWidth: 12, cellHeight: 18 });
+	await terminal.mouse.up(point);
+	expect(input.read().toString()).toBe('\x1b[<0;30;27m');
+
+	output.write('\x1b[?1006h');
+	await terminal.mouse.down(point);
+	expect(input.read().toString()).toBe('\x1b[<0;3;2M');
+});
+
+test('a one-pixel cell targets its only pixel, including the last cell', async () => {
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { widthPixels: 4, heightPixels: 2, cellWidth: 1, cellHeight: 1 },
+	});
+	const { input, output } = terminal.appIO;
+	output.write('\x1b[?1000h\x1b[?1016h');
+	await terminal.mouse.down({ column: 0, row: 0 });
+	await terminal.mouse.up({ column: 3, row: 1 });
+	expect(input.read().toString()).toBe('\x1b[<0;0;0M\x1b[<0;3;1m');
+});
+
+test('in-band size reports use the same whole cells when the grid grows', async () => {
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { widthPixels: 110, heightPixels: 134, cellWidth: 9, cellHeight: 19 },
+	});
+	const { input, output } = terminal.appIO;
+	let replies = '';
+	input.on('data', (bytes) => (replies += bytes.toString()));
+	output.write('\x1b[?2048h');
+	await terminal.resize({ columns: 20, rows: 10 });
+	await terminal.waitFor(() => expect(replies).toBe('\x1b[48;7;12;133;108t\x1b[48;10;20;190;180t'));
 });
 
 test('drag fixes both visible endpoints before the application redraws on button-down', async () => {

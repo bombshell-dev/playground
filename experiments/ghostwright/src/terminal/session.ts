@@ -80,7 +80,7 @@ interface WriteOptions extends TraceableInputOptions {
 }
 
 type ControlCommand =
-	| { kind: FrameKind.RESIZE; value: Required<Viewport> }
+	| { kind: FrameKind.RESIZE; value: Viewport }
 	| { kind: FrameKind.SIGNAL; value: { signal: string; target: 'child' | 'process-group' } };
 
 function concatBytes(parts: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
@@ -171,7 +171,7 @@ export class TerminalSession {
 		});
 		const trace = options.trace;
 		this.#trace = new SessionTrace({
-			options,
+			options: { ...options, viewport: this.#viewport },
 			backend: this.#engine.identity,
 			// Opting into display artifacts alone must not also save raw PTY input.
 			policy:
@@ -554,19 +554,21 @@ export class TerminalSession {
 		const ack = await this.#command(() => {
 			signal?.throwIfAborted();
 			if (command.kind === FrameKind.RESIZE) {
-				this.inputs.dispatch({ sequence, viewport: command.value });
-				this.display.append({ kind: 'resize', viewport: command.value });
-				this.#extensions.action({ kind: 'resize', ...command.value });
+				// An earlier queued resize may have changed the cell size.
+				const viewport = normalizeViewport(command.value, this.#viewport);
+				this.inputs.dispatch({ sequence, viewport });
+				this.display.append({ kind: 'resize', viewport });
+				this.#extensions.action({ kind: 'resize', ...viewport });
 				// Resize our terminal before notifying the child. Its repaint can
 				// arrive before the PTY acknowledgement reaches the caller.
-				this.#viewport = command.value;
-				this.#trace.add('resize', { viewport: command.value });
-				const update = this.#engine.resize(command.value);
+				this.#viewport = viewport;
+				this.#trace.add('resize', { viewport });
+				const update = this.#engine.resize(viewport);
 				this.#terminalHistoryGeneration++;
 				this.#publish(update.snapshot, 'resize');
 				this.#effects(update.effects);
 				this.observations.screen(this.#snapshot);
-				return this.#host?.resize(command.value) ?? Promise.resolve({ bytesWritten: 0 });
+				return this.#host?.resize(viewport) ?? Promise.resolve({ bytesWritten: 0 });
 			}
 			if (!(this.#host instanceof SidecarClient)) throw new SessionClosedError('No child process');
 			return this.#host.signal(command.value);
@@ -848,7 +850,7 @@ export class TerminalSession {
 		this.#point({ column: r.column + r.width - 1, row: r.row + r.height - 1 });
 	}
 	resize(v: Viewport, signal?: AbortSignal): Promise<ActionReceipt> {
-		return this.#send({ kind: FrameKind.RESIZE, value: normalizeViewport(v) }, signal);
+		return this.#send({ kind: FrameKind.RESIZE, value: { ...v } }, signal);
 	}
 	close(): Promise<void> {
 		return (this.#closePromise ??= this.#close());

@@ -7,7 +7,7 @@ import type {
 	ScreenRevision,
 	ScreenSnapshot,
 	TerminalExtensionDefinition,
-	Viewport,
+	ResolvedViewport,
 } from '../types.ts';
 import type { Observation } from '../observations.ts';
 import { initialScreen, screenRevision } from '../terminal/revision.ts';
@@ -37,7 +37,7 @@ export async function replayTrace(
 	const metadata = JSON.parse(await readFile(join(directory, 'metadata.json'), 'utf8'));
 	if (metadata.schemaVersion !== TRACE_SCHEMA_VERSION)
 		throw new AssetIntegrityError('Unsupported trace schema');
-	const viewport = metadata.profile?.viewport as Required<Viewport> | undefined;
+	const viewport = metadata.profile?.viewport as ResolvedViewport | undefined;
 	if (!viewport) throw new AssetIntegrityError('Trace lacks its initial viewport');
 	const identity = metadata.backend;
 	if (typeof identity?.name !== 'string' || typeof identity.version !== 'string')

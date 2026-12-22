@@ -1,7 +1,7 @@
 import type { Pty } from '../pty/local.ts';
 import { Readable, Writable } from 'node:stream';
 import { GhostwrightError, SessionClosedError, WriteInterruptedError } from '../errors.ts';
-import type { Viewport } from '../types.ts';
+import type { ResolvedViewport } from '../types.ts';
 
 /** A reusable connection choice. Each terminal owns the resources it opens. */
 export interface TerminalTransport {
@@ -82,10 +82,10 @@ export class Output extends Writable {
 
 class Streams {
 	readonly input = new Input();
-	readonly output: Output;
+	readonly output: Output & ResolvedViewport;
 
-	constructor(viewport: Required<Viewport>, receive: (bytes: Uint8Array) => void) {
-		this.output = new Output({
+	constructor(viewport: ResolvedViewport, receive: (bytes: Uint8Array) => void) {
+		const output = new Output({
 			write(chunk: Buffer, _encoding, done) {
 				try {
 					receive(chunk);
@@ -95,16 +95,11 @@ class Streams {
 				}
 			},
 		});
-		Object.assign(this.output, viewport);
+		this.output = Object.assign(output, viewport);
 	}
 
 	deliver(data: Uint8Array, signal: AbortSignal): Promise<void> {
 		return this.input.deliver(data, signal);
-	}
-
-	resize(viewport: Required<Viewport>): void {
-		Object.assign(this.output, viewport);
-		this.output.emit('resize');
 	}
 
 	destroy(): void {
@@ -137,7 +132,7 @@ export class InProcessConnection {
 		receive,
 		pty: pair,
 	}: {
-		viewport: Required<Viewport>;
+		viewport: ResolvedViewport;
 		receive(bytes: Uint8Array): void;
 		pty?: Pty;
 	}) {
@@ -169,8 +164,20 @@ export class InProcessConnection {
 		await this.#transport.deliver(data, signal ? AbortSignal.any([owner, signal]) : owner);
 		return { bytesWritten: data.length };
 	}
-	async resize(viewport: Required<Viewport>): Promise<{ bytesWritten: number }> {
-		await this.#transport.resize(viewport);
+	async resize(viewport: ResolvedViewport): Promise<{ bytesWritten: number }> {
+		if ('resize' in this.#transport) await this.#transport.resize(viewport);
+		const { output } = this.#transport;
+		if (
+			output.columns !== viewport.columns ||
+			output.rows !== viewport.rows ||
+			output.widthPixels !== viewport.widthPixels ||
+			output.heightPixels !== viewport.heightPixels ||
+			output.cellWidth !== viewport.cellWidth ||
+			output.cellHeight !== viewport.cellHeight
+		) {
+			Object.assign(output, viewport);
+			output.emit('resize');
+		}
 		return { bytesWritten: 0 };
 	}
 	flush(): Promise<void> | undefined {

@@ -7,11 +7,11 @@ import type {
 	Point,
 	ScreenLine,
 	BackendScreen,
-	Viewport,
+	ResolvedViewport,
 } from './types.ts';
 
 export interface BackendOptions {
-	readonly viewport: Required<Viewport>;
+	readonly viewport: ResolvedViewport;
 	readonly graphicsStorageLimitBytes?: number;
 }
 
@@ -47,7 +47,7 @@ export interface BackendHistoryRow {
 export interface TerminalBackend {
 	readonly identity: BackendIdentity;
 	write(bytes: Uint8Array): BackendUpdate;
-	resize(viewport: Required<Viewport>): BackendUpdate;
+	resize(viewport: ResolvedViewport): BackendUpdate;
 	snapshot(): BackendScreen;
 	encodeKey(key: KeyName | KeyPress): Uint8Array;
 	encodeMouse(

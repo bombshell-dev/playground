@@ -7,9 +7,18 @@ import { mkdir, writeFile } from 'node:fs/promises';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import type { ProcessStatus, ScreenSnapshot, TerminalLaunchOptions } from '../types.ts';
+import type {
+	ProcessStatus,
+	ResolvedViewport,
+	ScreenSnapshot,
+	TerminalLaunchOptions,
+} from '../types.ts';
 import { TraceWriteError } from '../errors.ts';
-import { currentRuntime, normalizeViewport } from '../profile.ts';
+import { currentRuntime } from '../profile.ts';
+
+type TraceOptions = Omit<Partial<TerminalLaunchOptions>, 'viewport'> & {
+	viewport: Required<ResolvedViewport>;
+};
 
 export const TRACE_SCHEMA_VERSION = 2;
 export interface TraceEvent {
@@ -27,13 +36,13 @@ export class SessionTrace {
 	#seq = 0;
 	readonly started = performance.now();
 	readonly raw: Uint8Array[] = [];
-	readonly options: Partial<TerminalLaunchOptions>;
+	readonly options: TraceOptions;
 	readonly policy: 'off' | 'retain-on-failure' | 'on';
 	readonly directory: string;
 	readonly artifacts?: ArtifactStore;
 	constructor(params: {
 		backend: BackendIdentity;
-		options: Partial<TerminalLaunchOptions>;
+		options: TraceOptions;
 		policy: 'off' | 'retain-on-failure' | 'on';
 		directory: string;
 	}) {
@@ -113,6 +122,7 @@ export class SessionTrace {
 							`${name}-${Date.now()}-${process.pid}-${randomBytes(3).toString('hex')}`,
 						);
 			if (!this.artifacts) await mkdir(dir, { recursive: true, mode: 0o700 });
+			const { viewport } = this.options;
 			const lock = await readManifest(),
 				target = `${process.platform}-${process.arch}`,
 				hostArtifact = lock.artifacts[`artifacts/pty-host-${target}`],
@@ -134,9 +144,9 @@ export class SessionTrace {
 							: undefined,
 					profile: {
 						term: 'xterm-ghostty',
-						cellWidth: 10,
-						cellHeight: 20,
-						viewport: normalizeViewport(this.options.viewport),
+						cellWidth: viewport.cellWidth,
+						cellHeight: viewport.cellHeight,
+						viewport,
 					},
 					extensions:
 						this.options.extensions

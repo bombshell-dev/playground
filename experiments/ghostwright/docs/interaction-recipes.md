@@ -248,7 +248,34 @@ await terminal.waitFor(
 );
 ```
 
-Ghostwright updates both the Ghostty engine and kernel PTY dimensions. The foreground process group receives ordinary `SIGWINCH`; no synthetic resize sequence is injected into stdin.
+Choose a grid or a pixel area at startup and on each resize. Both accept
+optional cell dimensions in whole pixels. They default to 10×20.
+
+```ts
+await using terminal = await createTerminal({
+	viewport: { columns: 80, rows: 24, cellWidth: 9, cellHeight: 19 },
+});
+
+// Keep the 9×19 cells. The new window fits 100 columns and 30 rows.
+await terminal.resize({ widthPixels: 900, heightPixels: 570 });
+```
+
+To reproduce a font change, use the cell sizes the terminal reports with
+`CSI 16 t`. For example, Kitty 0.41.1 on Linux with 11.5 pt DejaVu Sans Mono
+reported 9×19 at 96 DPI and 14×28 at 144 DPI. The same window now fits
+64 columns and 20 rows.
+
+```ts
+await terminal.resize({ widthPixels: 900, heightPixels: 570, cellWidth: 14, cellHeight: 28 });
+```
+
+These dimensions control what the app sees. Native Ghostty screenshots use
+the exporter's own font metrics. Its `pixelRatio` controls image density.
+
+The app receives a `resize` event even if only the pixel dimensions change.
+For a launched command the kernel sends `SIGWINCH` to the foreground process
+group. Apps that enable mode 2048 also receive libghostty's size reports on
+stdin.
 
 ## Process status and exit
 

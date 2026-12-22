@@ -7,7 +7,7 @@ import type {
 	PointerInteraction,
 	PointerModifiers,
 	TerminalInteraction,
-	Viewport,
+	ResolvedViewport,
 } from '../types.ts';
 import type { Recording } from './recording.ts';
 
@@ -18,7 +18,7 @@ type InputAction =
 	| (PointerInteraction & Pick<MouseOptions, 'button'>);
 
 type Input = { direction: 'to-app' } & (
-	| { kind: 'resize'; actionSequence: number; viewport: Readonly<Viewport> }
+	| { kind: 'resize'; actionSequence: number; viewport: Readonly<ResolvedViewport> }
 	| ({ bytes: number; base64?: string; redacted?: true } & (
 			| { kind: 'reply' }
 			| (InputAction & { actionSequence: number; offset: number })
@@ -47,7 +47,10 @@ export interface InputChunk {
 	redacted: boolean;
 }
 
-type Dispatch = InputChunk | { reply: Uint8Array } | { viewport: Viewport; sequence: number };
+type Dispatch =
+	| InputChunk
+	| { reply: Uint8Array }
+	| { viewport: ResolvedViewport; sequence: number };
 
 function describe(chunk: InputChunk, includeBytes: boolean): InputAction {
 	const action = chunk.interaction;

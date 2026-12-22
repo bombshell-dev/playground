@@ -321,9 +321,21 @@ Sessions use:
 - `TERM_PROGRAM=ghostwright`
 - Package version identity
 - Dark color scheme
-- 10×20 pixel cells
+- 10×20 pixel cells by default
 - 80×24 default viewport
 - 10,000 rows maximum scrollback
+
+Choose a grid (`columns`, `rows`) or a pixel area (`widthPixels`, `heightPixels`).
+Both accept `cellWidth` and `cellHeight` in whole pixels. A grid sets the window
+to the exact size of its cells. A pixel area fits as many complete cells as
+possible and must fit at least one. The PTY keeps the full pixel area. Spare
+pixels sit outside the grid on the right and bottom.
+
+Ghostwright gives libghostty the grid and cell dimensions for
+[size reports](https://github.com/ghostty-org/ghostty/blob/58deb5fb92503433c9da25047f9e7932b0ef1a2c/src/terminal/size_report.zig#L34-L79),
+Kitty placements and mouse encoding. Resizes keep each omitted cell dimension.
+Traces and recordings store the grid, pixel area and cell dimensions so replay
+can distinguish spare pixels from larger cells.
 
 Explicit overrides of profile-owned environment keys are rejected. Other explicit environment values overlay inherited values.
 

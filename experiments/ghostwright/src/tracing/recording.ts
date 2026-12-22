@@ -2,7 +2,7 @@ import type { IOEvent } from './io.ts';
 import type { TerminalSession } from '../terminal/session.ts';
 import type { Operation } from 'effection';
 import { AssetIntegrityError, GhostwrightError, InvalidOptionsError } from '../errors.ts';
-import { normalizeViewport } from '../profile.ts';
+import { normalizeViewport, validateViewport } from '../profile.ts';
 import { openBackend } from '../terminal/backend-scope.ts';
 import { isPointerInteraction } from '../terminal/pointer.ts';
 import { initialScreen, screenRevision } from '../terminal/revision.ts';
@@ -12,10 +12,10 @@ import type {
 	ScreenSnapshot,
 	TerminalExtensionDefinition,
 	PointerInteraction,
-	Viewport,
+	ResolvedViewport,
 } from '../types.ts';
 
-type Size = Readonly<Required<Viewport>>;
+type Size = Readonly<ResolvedViewport>;
 type Change =
 	| { kind: 'output'; base64: string }
 	| { kind: 'resize'; viewport: Size }
@@ -63,7 +63,7 @@ export class RecordingLog {
 	get eventCount(): number {
 		return this.#events.length;
 	}
-	constructor(viewport: Viewport, backend?: BackendIdentity) {
+	constructor(viewport: ResolvedViewport, backend?: BackendIdentity) {
 		if (backend !== undefined) {
 			if (
 				typeof backend?.name !== 'string' ||
@@ -74,7 +74,7 @@ export class RecordingLog {
 				throw new AssetIntegrityError('Invalid recording backend identity');
 			this.#backend = Object.freeze({ name: backend.name, version: backend.version });
 		}
-		this.#viewport = Object.freeze(normalizeViewport(viewport));
+		this.#viewport = Object.freeze(validateViewport(viewport));
 	}
 	#append(change: Change, timestamp: number): void {
 		if (this.#events.length >= maxEvents) this.#overflow = true;
@@ -86,9 +86,9 @@ export class RecordingLog {
 		if (!this.#overflow)
 			this.#append({ kind: 'output', base64: Buffer.from(bytes).toString('base64') }, timestamp);
 	}
-	resize(viewport: Viewport, timestamp: number): void {
+	resize(viewport: ResolvedViewport, timestamp: number): void {
 		this.#append(
-			{ kind: 'resize', viewport: Object.freeze(normalizeViewport(viewport)) },
+			{ kind: 'resize', viewport: Object.freeze(validateViewport(viewport)) },
 			timestamp,
 		);
 	}
@@ -414,11 +414,13 @@ export function parseRecording(json: string): Recording {
 	return log.snapshot();
 }
 
-function checkedSize(viewport: Viewport): Size {
+function checkedSize(viewport: ResolvedViewport): Size {
 	if (!Number.isInteger(viewport?.columns) || !Number.isInteger(viewport?.rows))
 		throw new AssetIntegrityError('Missing recording viewport');
 	try {
-		return normalizeViewport(viewport);
+		if (viewport.widthPixels === undefined && viewport.heightPixels === undefined)
+			return normalizeViewport({ columns: viewport.columns, rows: viewport.rows });
+		return validateViewport(viewport);
 	} catch (cause) {
 		throw new AssetIntegrityError('Invalid recording viewport', { cause });
 	}
@@ -441,7 +443,7 @@ export async function* replayRecording(
 ): AsyncGenerator<RecordingFrame, ScreenSnapshot> {
 	if (recording.version !== 1) throw new AssetIntegrityError('Unsupported recording version');
 	await using owner = await openBackend(
-		{ viewport: normalizeViewport(recording.viewport) },
+		{ viewport: validateViewport(recording.viewport) },
 		{ create: options.backend },
 	);
 	const engine = owner.backend;

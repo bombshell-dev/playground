@@ -4,13 +4,14 @@ import type { TerminalEffect, BackendHistoryRow } from '../backend.ts';
 import { KittyGraphics } from './wasm-graphics.ts';
 import { artifactRoot, PACKAGE_VERSION, readManifest, readVerifiedAsset } from '../assets.ts';
 import { FUNCTIONAL_KEYS } from '../keys.ts';
+import { validateViewport } from '../profile.ts';
 import type {
 	CellStyle,
 	ScreenCell,
 	ScreenLine,
 	BackendScreen,
 	TerminalModes,
-	Viewport,
+	ResolvedViewport,
 	KeyName,
 	KeyPress,
 	MouseOptions,
@@ -50,6 +51,11 @@ async function compileGhostty(): Promise<GhosttyBuild> {
 }
 let compiled: Promise<GhosttyBuild> | undefined;
 
+// libghostty rounds pixel reports. In a one-pixel cell, the midpoint would round into the next cell.
+function cellCenter(index: number, pixels: number): number {
+	return pixels === 1 ? index : (index + 0.5) * pixels;
+}
+
 /** One isolated terminal instance backed by the package’s verified Ghostty build. */
 export class GhosttyWasmTerminal {
 	#e!: Exports;
@@ -63,7 +69,7 @@ export class GhosttyWasmTerminal {
 	#keyEvent = 0;
 	#mouseEncoder = 0;
 	#mouseEvent = 0;
-	#viewport: Required<Viewport>;
+	#viewport: Required<ResolvedViewport>;
 	#layouts!: LayoutMap;
 	#allocations: Array<{ pointer: number; size: number }> = [];
 	#opaqueAllocations: number[] = [];
@@ -72,16 +78,16 @@ export class GhosttyWasmTerminal {
 	#clipboard = '';
 	graphics!: KittyGraphics;
 	private constructor(
-		viewport: Required<Viewport>,
+		viewport: ResolvedViewport,
 		private readonly build: GhosttyBuild,
 	) {
-		this.#viewport = viewport;
+		this.#viewport = validateViewport(viewport);
 	}
 	get version(): string {
 		return this.build.version;
 	}
 	static async create(
-		viewport: Required<Viewport>,
+		viewport: ResolvedViewport,
 		storageLimitBytes = 64 * 1024 * 1024,
 	): Promise<GhosttyWasmTerminal> {
 		const loading = (compiled ??= compileGhostty());
@@ -195,15 +201,7 @@ export class GhosttyWasmTerminal {
 				this.#release(limit, 8);
 			}
 		}
-		if (
-			this.#e.ghostty_terminal_resize(
-				this.#terminal,
-				this.#viewport.columns,
-				this.#viewport.rows,
-				10,
-				20,
-			) !== 0
-		)
+		if (!this.#applyViewport(this.#viewport))
 			throw new AssetIntegrityError('Unable to initialize Ghostty cell pixel geometry');
 		const renderStateOut = this.#opaque();
 		if (this.#e.ghostty_render_state_new(0, renderStateOut) !== 0)
@@ -248,9 +246,15 @@ export class GhosttyWasmTerminal {
 			this.#release(p, data.length);
 		}
 	}
-	resize(v: Required<Viewport>): void {
-		this.#viewport = v;
-		if (this.#e.ghostty_terminal_resize(this.#terminal, v.columns, v.rows, 10, 20) !== 0)
+	#applyViewport(viewport: Required<ResolvedViewport>): boolean {
+		const { columns, rows, cellWidth, cellHeight } = viewport;
+		if (this.#e.ghostty_terminal_resize(this.#terminal, columns, rows, cellWidth, cellHeight) !== 0)
+			return false;
+		this.#viewport = viewport;
+		return true;
+	}
+	resize(viewport: ResolvedViewport): void {
+		if (!this.#applyViewport(validateViewport(viewport)))
 			throw new GhostwrightError({
 				code: 'GW_WASM_RESIZE_FAILED',
 				message: 'Ghostty resize failed',
@@ -314,8 +318,8 @@ export class GhosttyWasmTerminal {
 					view = this.#view();
 				view.setUint16(output + field('rows'), this.#viewport.rows, true);
 				view.setUint16(output + field('columns'), this.#viewport.columns, true);
-				view.setUint32(output + field('cell_width'), 10, true);
-				view.setUint32(output + field('cell_height'), 20, true);
+				view.setUint32(output + field('cell_width'), this.#viewport.cellWidth, true);
+				view.setUint32(output + field('cell_height'), this.#viewport.cellHeight, true);
 				return 1;
 			},
 			true,
@@ -402,12 +406,23 @@ export class GhosttyWasmTerminal {
 			view = this.#view(),
 			field = (name: string): number => layout.fields[name].offset;
 		view.setUint32(pointer + field('size'), layout.size, true);
-		view.setUint32(pointer + field('screen_width'), this.#viewport.widthPixels, true);
-		view.setUint32(pointer + field('screen_height'), this.#viewport.heightPixels, true);
-		view.setUint32(pointer + field('cell_width'), 10, true);
-		view.setUint32(pointer + field('cell_height'), 20, true);
-		for (const name of ['padding_top', 'padding_bottom', 'padding_right', 'padding_left'])
-			view.setUint32(pointer + field(name), 0, true);
+		const { widthPixels, heightPixels, columns, rows } = this.#viewport;
+		view.setUint32(pointer + field('screen_width'), widthPixels, true);
+		view.setUint32(pointer + field('screen_height'), heightPixels, true);
+		view.setUint32(pointer + field('cell_width'), this.#viewport.cellWidth, true);
+		view.setUint32(pointer + field('cell_height'), this.#viewport.cellHeight, true);
+		view.setUint32(pointer + field('padding_top'), 0, true);
+		view.setUint32(pointer + field('padding_left'), 0, true);
+		view.setUint32(
+			pointer + field('padding_right'),
+			widthPixels - columns * this.#viewport.cellWidth,
+			true,
+		);
+		view.setUint32(
+			pointer + field('padding_bottom'),
+			heightPixels - rows * this.#viewport.cellHeight,
+			true,
+		);
 		this.#e.ghostty_mouse_encoder_set(
 			this.#mouseEncoder,
 			this.#layouts.GhosttyMouseEncoderOption.values.SIZE,
@@ -1009,7 +1024,6 @@ export class GhosttyWasmTerminal {
 		anyButtonPressed = false,
 	): Uint8Array<ArrayBuffer> {
 		this.#e.ghostty_mouse_encoder_set_from_terminal(this.#mouseEncoder, this.#terminal);
-		this.#configureMouseSize();
 		const actions = this.#layouts.GhosttyMouseAction.values;
 		this.#e.ghostty_mouse_event_set_action(
 			this.#mouseEvent,
@@ -1037,8 +1051,16 @@ export class GhosttyWasmTerminal {
 		const positionLayout = this.#layouts.GhosttyMousePosition,
 			position = this.#alloc(positionLayout.size),
 			view = this.#view();
-		view.setFloat32(position + positionLayout.fields.x.offset, point.column * 10 + 5, true);
-		view.setFloat32(position + positionLayout.fields.y.offset, point.row * 20 + 10, true);
+		view.setFloat32(
+			position + positionLayout.fields.x.offset,
+			cellCenter(point.column, this.#viewport.cellWidth),
+			true,
+		);
+		view.setFloat32(
+			position + positionLayout.fields.y.offset,
+			cellCenter(point.row, this.#viewport.cellHeight),
+			true,
+		);
 		this.#e.ghostty_mouse_event_set_position(this.#mouseEvent, position);
 		const pressed = this.#alloc(1),
 			output = this.#alloc(256),
