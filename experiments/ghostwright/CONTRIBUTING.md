@@ -25,18 +25,29 @@ architectures also run the default private PTY and launch commands. Windows
 tests the explicit streams transport and checks that the default raises
 `GW_UNSUPPORTED_PLATFORM` until there is a ConPTY host.
 
+CI builds [the native renderer](../../packages/ghostty) on Apple Silicon,
+Intel Mac and Linux x64 runners. The Linux job packs all three executables
+in one optional archive. Each platform installs it outside the workspace and
+checks Kitty graphics, replay and the Vitest matcher. Mac runners without a
+display-capable Metal device check the installed executable's signature and
+startup error and report the skipped pixel check in the job summary.
+
+After building the core preview and native renderer locally, run
+`bash ../../packages/ghostty/pack-preview.sh` to test a single-platform archive.
+CI uses `--release` to require all three executables and their license files.
+
 ## Publish a GitHub preview
 
 In **Actions → Ghostwright → Run workflow**, select the default branch
 and check **Publish this build**. Pull requests and unchecked runs only
-produce the temporary Actions artifact.
+produce temporary Actions artifacts.
 
-After every platform passes, the publishing job uploads the tested
-`ghostwright.tgz` to two GitHub prereleases. `ghostwright-<full commit SHA>`
-pins the archive for reproducible installs. `ghostwright-preview` follows the
-most recently published build. Its release notes link to the test run and
-include the pinned install command and SHA-256 digest. A retry refuses to
-overwrite a pinned archive with different bytes.
+After every platform passes, the publishing job uploads `ghostwright.tgz`
+and `ghostwright-ghostty.tgz` to two GitHub prereleases.
+`ghostwright-<full commit SHA>` pins both archives for reproducible installs.
+`ghostwright-preview` follows the most recently published build. Release notes
+link to the test run and include pinned install commands and both SHA-256
+digests. A retry refuses to overwrite a pinned archive with different bytes.
 
 ## Build from source
 

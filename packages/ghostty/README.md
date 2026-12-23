@@ -1,8 +1,21 @@
 # Native screenshots from a Ghostwright recording
 
-This experimental Playground package renders a saved recording without
-running the app. Ghostwright's normal queries and recording work without
-any native rendering dependencies.
+Replay a trusted recording without running the app. Install both archives
+from the same [Ghostwright release](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview)
+with Node 24. One renderer package works on all three targets.
+
+- Apple Silicon and Intel Macs use Metal. A display-capable Metal device is required.
+- Linux x64 uses glibc and Mesa EGL. On Ubuntu 24.04, install
+  `libegl1 libegl-mesa0 libgl1-mesa-dri` with apt.
+
+```sh
+release=https://github.com/bombshell-dev/playground/releases/download/ghostwright-preview
+npm install -D "$release/ghostwright.tgz" "$release/ghostwright-ghostty.tgz"
+```
+
+For repeatable installs, replace `ghostwright-preview` with the pinned tag
+from the release notes. The package includes the executable and the
+`@ghostwright/ghostty/vitest` matcher. No Zig toolchain is required.
 
 ```ts
 import { readFile, writeFile } from 'node:fs/promises';
@@ -24,8 +37,7 @@ in link targets. Render only trusted fixtures.
 
 ## Render a captured interaction
 
-After [building the renderer](#build-and-try-it), choose it as a terminal
-default or pass it to `render` when exporting a particular clip.
+Choose a terminal default or pass a renderer to `render` for one clip.
 
 ```ts
 import { writeFile } from 'node:fs/promises';
@@ -53,6 +65,17 @@ between densities. Use `render(clip, { renderer: null })` for cells alone.
 `screenshot()` and `renderFrames()` default to 1× to preserve existing
 baselines. Both accept `{ pixelRatio: 2 }`.
 
+Ghostty uses its own font metrics and window padding. A recording's grid
+size carries over, but its simulated cell dimensions can differ from the
+rendered cells. Use `screen.current().graphics` to assert placement sizes
+and offsets. PNGs combine text and graphics into one image.
+
+For the same bundled fonts as Linux CI, set
+`FONTCONFIG_FILE="$PWD/node_modules/@ghostwright/ghostty/test-fontconfig.xml"`
+in the test environment. The Linux executable is based in part on the work
+of the [FreeType Team](https://freetype.org). The archive includes dependency
+notices in `licenses/`.
+
 ## Build and try it
 
 Run the [TTY setup](../tty/README.md#setup) first. The renderer uses Zig
@@ -67,8 +90,7 @@ Build dependencies need network access or a populated Zig cache.
 - **macOS** uses Metal, an unattached NSView, CoreText and IOSurface readback.
   Install the macOS SDK. If the offline Metal toolchain is absent, the build
   patches the shader loader in the temporary export to compile the original
-  shaders at runtime. The standalone Metal prototype ran on Apple Silicon.
-  The integrated replay executable still needs verification on macOS.
+  shaders at runtime. The Mac builds use ad hoc code signatures.
 
 From the Playground root, run the following commands. GIF output uses FFmpeg.
 
@@ -84,8 +106,7 @@ pnpm --filter @ghostwright/ghostty render "$dir/link.json" "$dir/final.png"
 pnpm --filter @ghostwright/ghostty render "$dir/cursors.json" "$dir/cursors.gif"
 ```
 
-The Linux x64 CI job builds the renderer from the same lockfile as the Wasm
-backend. Set `GHOSTWRIGHT_RENDERER` to an absolute path before building to
+The renderer builds use the same Ghostty revision as the Wasm backend. Set `GHOSTWRIGHT_RENDERER` to an absolute path before building to
 install and test the executable there. CI runs both native suites with Mesa
 software rendering. For screenshot mismatches, download the
 `ghostwright-native-screenshots` artifact from the workflow run to inspect

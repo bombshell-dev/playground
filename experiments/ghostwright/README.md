@@ -82,6 +82,10 @@ use the commit-pinned URL in the [release notes](https://github.com/bombshell-de
 The preview can lag this checkout. To try the examples above,
 [build from source](CONTRIBUTING.md#build-from-source).
 
+For [native Ghostty screenshots](https://github.com/bombshell-dev/playground/tree/HEAD/packages/ghostty),
+install the optional renderer from the same release on macOS or Linux x64.
+Recording and replay in the cell viewer work without it.
+
 ## Choose what to run
 
 | API                                        | Use it for                                                                       |

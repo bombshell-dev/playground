@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { GhostwrightError, type Recording, type RecordingRenderer } from 'ghostwright';
+import { UnsupportedPlatformError } from 'ghostwright/errors';
 import { presentationFrames } from 'ghostwright/viewer';
 import { png } from './png.ts';
 
@@ -53,13 +54,20 @@ async function readFrames(output: AsyncIterable<Buffer>): Promise<Buffer[]> {
 	return frames;
 }
 
+function executable(): string {
+	if (process.env.GHOSTWRIGHT_RENDERER) return process.env.GHOSTWRIGHT_RENDERER;
+	const target = `${process.platform}-${process.arch}`;
+	if (!['linux-x64', 'darwin-arm64', 'darwin-x64'].includes(target)) {
+		throw new UnsupportedPlatformError(`No packaged Ghostty renderer for ${target}`);
+	}
+	return fileURLToPath(new URL(`../dist/ghostty-render-${target}`, import.meta.url));
+}
+
 async function render(
 	recording: Recording,
 	{ all, pointer, pixelRatio = 1 }: RenderOptions & { all: boolean },
 ): Promise<Buffer[]> {
-	const binary =
-		process.env.GHOSTWRIGHT_RENDERER ??
-		fileURLToPath(new URL('../.cache/ghostty-render', import.meta.url));
+	const binary = executable();
 	const input = JSON.stringify(recording);
 	if (Buffer.byteLength(input) > 8 * 1024 * 1024)
 		throw new RenderError('Native replay exceeds 8 MiB');

@@ -35,7 +35,8 @@ const Event = struct {
 
 extern fn write_frame(data: [*]const u8, len: usize) bool;
 
-export fn render(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, input_bytes: [*]const u8, len: usize) c_int {
+// Ghostty's macOS signpost initialization looks up a public root function for dladdr.
+pub export fn render(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, input_bytes: [*]const u8, len: usize) c_int {
     run(argv, all_frames, pointer, scale, input_bytes[0..len]) catch |err| {
         std.debug.print("Ghostty replay failed: {s}\n", .{@errorName(err)});
         return 1;
@@ -52,6 +53,14 @@ fn dimensions(v: Viewport, cell: renderer.CellSize, scale: u32) !renderer.Size {
     const h = cell.height * v.rows + 24 * scale;
     if (w > 8192 or h > 8192 or w * h > 16 * 1024 * 1024) return error.FrameTooLarge;
     return .{ .cell = cell, .screen = .{ .width = w, .height = h }, .padding = .{ .left = 20 * scale, .right = 20 * scale, .top = 12 * scale, .bottom = 12 * scale } };
+}
+
+fn resizeTerminal(term: *terminal.Terminal, v: Viewport, cell: renderer.CellSize) !void {
+    try term.resize(alloc, .{
+        .cols = v.columns,
+        .rows = v.rows,
+        .cell_size_px = .{ .width = cell.width, .height = cell.height },
+    });
 }
 
 fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, bytes: []const u8) !void {
@@ -123,6 +132,8 @@ fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, bytes: []c
         },
     });
     defer term.deinit(alloc);
+    // Kitty placements need pixel geometry before the first output byte.
+    try resizeTerminal(&term, recording.viewport, cell);
     var stream = term.vtStream();
     defer stream.deinit();
     var mutex: std.Io.Mutex = .init;
@@ -155,7 +166,7 @@ fn run(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, bytes: []c
             .resize => {
                 const v = event.viewport orelse return error.MissingViewport;
                 size = try dimensions(v, cell, scale);
-                try term.resize(alloc, .{ .cols = v.columns, .rows = v.rows, .cell_size_px = .{ .width = cell.width, .height = cell.height } });
+                try resizeTerminal(&term, v, cell);
                 try display.resize(&r, size.screen);
                 r.setScreenSize(size);
                 if (state.mouse.point) |p| {
