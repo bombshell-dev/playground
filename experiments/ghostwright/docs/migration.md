@@ -22,6 +22,17 @@ Ghostwright now uses the same queries and input methods for an app running on in
 
 The root `withTerminal` now takes an async callback. Move generator imports before converting any assertions. The [shell examples](../examples/README.md#drive-a-real-command) show both forms side by side.
 
+## Use rectangles directly
+
+The `regionLocator()` export was removed. Use `screen.region(bounds)` to inspect a draw, `mouse.click(bounds)` to target the visible center, and `settled(bounds, 100)` to watch those coordinates across draws. For a text condition within a fixed area, use `textLocator('Saved', { within: bounds })` with an in-bounds rectangle.
+
+**Breaking change** — passing a rectangle variable to a mouse action used to target the top-left cell. To keep that behavior, pass only the coordinates.
+
+```ts
+const { column, row } = bounds;
+await mouse.click({ column, row });
+```
+
 ## Decide when to query
 
 Here is a command test using the earlier API.

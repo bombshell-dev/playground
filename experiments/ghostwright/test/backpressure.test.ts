@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { withTerminal, regionLocator, textContains } from '../src/index.ts';
+import { withTerminal, settled, textLocator } from '../src/index.ts';
 import { InProcessConnection } from '../src/terminal/in-process.ts';
 import { Pty } from '../src/pty/local.ts';
 import { FrameKind } from '../src/pty/protocol.ts';
@@ -7,7 +7,6 @@ import { SidecarClient } from '../src/pty/client.ts';
 import { resolveAssets, normalizeViewport, profileEnvironment } from '../src/profile.ts';
 
 test('a capture timeout cancels a blocked write without closing its parent session', async () => {
-	const viewport = regionLocator({ column: 0, row: 0, width: 80, height: 24 });
 	await withTerminal(
 		{
 			command: process.execPath,
@@ -20,12 +19,9 @@ test('a capture timeout cancels a blocked write without closing its parent sessi
 		async (t) => {
 			await t.screen.findByText('READY');
 			await expect(
-				t.capture(
-					{ timeoutMs: 30, until: viewport.satisfies(textContains('NEVER')) },
-					async (capture) => {
-						await capture.keyboard.write(new Uint8Array(1024 * 1024));
-					},
-				),
+				t.capture({ timeoutMs: 30, until: settled(textLocator('NEVER')) }, async (capture) => {
+					await capture.keyboard.write(new Uint8Array(1024 * 1024));
+				}),
 			).rejects.toMatchObject({ code: 'GW_CAPTURE_TIMEOUT' });
 			expect(t.process.status().state).toBe('running');
 			await t.process.signal('SIGTERM');

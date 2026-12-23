@@ -1,19 +1,19 @@
 import type { RenderResult } from '@bomb.sh/tty';
-import { regionLocator, type RegionLocator } from 'ghostwright';
+import type { Rect } from 'ghostwright';
 import { assert } from 'vitest';
 
-export function element(frame: RenderResult, id: string): RegionLocator {
+export function element(frame: RenderResult, id: string): Rect {
 	const info = frame.info.get(id);
 	assert.isDefined(info, `Missing TTY element "${id}"`);
 	const { x, y, width, height } = info.bounds;
 	const column = firstCell(x);
 	const row = firstCell(y);
-	return regionLocator({
+	return {
 		column,
 		row,
 		width: firstCell(x + width) - column,
 		height: firstCell(y + height) - row,
-	});
+	};
 }
 
 // TTY covers a cell when its center lies inside the box (renderer spec §7.11).

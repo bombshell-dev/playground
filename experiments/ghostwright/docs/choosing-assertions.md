@@ -77,7 +77,7 @@ await waitFor(() => expect(screen.queryByText('Loading')).toBeNull(), { settleMs
 
 The default timeout is 4000 ms. Set `assertionTimeoutMs` on the terminal or `timeoutMs` on an individual wait. Keep the test runner's timeout long enough to report a useful failure.
 
-To ignore animation outside the status line, use `settled(regionLocator(status), 100)` as the capture condition. The locator reads the same coordinates on each draw. It won't follow the status line if it moves.
+To ignore animation outside the status line, use `settled(status, 100)` as the capture condition. A rectangle watches the same cells on each draw. Pass a locator to follow a moving target.
 
 ## Inspect styles, cells, and the cursor
 

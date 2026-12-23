@@ -3,6 +3,7 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Observations } from '../src/observations.ts';
 import {
+	createEmulator,
 	defineLocator,
 	replayTrace,
 	settled,
@@ -59,6 +60,23 @@ for (const ids of [['one'], ['one', 'two'], ['two', 'one']]) {
 		});
 	});
 }
+
+test('settled watches the requested rectangle across draws and ignores changes outside it', async () => {
+	await using terminal = await createEmulator();
+	const bounds = { column: 0, row: 0, width: 3, height: 1 };
+	const until = settled(bounds, 100);
+	bounds.column = 3;
+	const state = until.create(0);
+	const observations = new Observations(terminal.screen.current());
+	function draw(line: string, timestamp: number): boolean {
+		terminal.write('\r' + line);
+		return state.observe({ ...observations.screen(terminal.screen.current()), timestamp });
+	}
+	expect(draw('OneABC', 0)).toBe(false);
+	expect(draw('TwoABC', 50)).toBe(false);
+	expect(draw('TwoDEF', 100)).toBe(false);
+	expect(draw('TwoGHI', 150)).toBe(true);
+});
 
 test('same-screen updates preserve historical evidence and isolate errors until the screen changes', async () => {
 	await withTerminal(launch([]), async (ui) => {

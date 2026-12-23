@@ -1,6 +1,6 @@
-import { uniqueRegion } from './diagnostics.ts';
+import { describeBounds, uniqueRegion } from './diagnostics.ts';
 import { InvalidOptionsError } from './errors.ts';
-import { RegionInspection } from './inspection.ts';
+import { RegionInspection, validateBounds } from './inspection.ts';
 import { extensionAt, type Observation } from './observations.ts';
 import type { Rect, ScreenSnapshot } from './types.ts';
 import type { Matcher } from './matchers.ts';
@@ -82,8 +82,11 @@ export function defineScreenLocator(
 	return query(source, undefined, (observation) => resolve(observation.screen));
 }
 
-/** Reuse fixed bounds for actions and conditions. For immediate inspection use screen.region(). */
-export function regionLocator(bounds: Rect): RegionLocator {
-	const copy = Object.freeze({ ...bounds });
-	return defineScreenLocator(JSON.stringify(copy), () => [copy]);
+/** Share the observation and timeout logic for fixed bounds and dynamic queries. */
+export function asLocator(target: Rect | RegionLocator): RegionLocator {
+	if ('resolve' in target) return target;
+	validateBounds(target);
+	const { column, row, width, height } = target;
+	const bounds = Object.freeze({ column, row, width, height });
+	return defineScreenLocator(describeBounds(bounds), () => [bounds]);
 }

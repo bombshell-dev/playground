@@ -32,12 +32,7 @@ export {
 	type RecordingFrame,
 } from './tracing/recording.ts';
 
-export {
-	defineLocator,
-	defineScreenLocator,
-	regionLocator,
-	type RegionLocator,
-} from './locators.ts';
+export { defineLocator, defineScreenLocator, type RegionLocator } from './locators.ts';
 export type { Edge, RegionInspection } from './inspection.ts';
 export { elapsed, sequence, settled, type Condition, type ConditionState } from './conditions.ts';
 export {

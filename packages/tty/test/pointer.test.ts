@@ -21,13 +21,13 @@ test('hovering highlights a box in cyan and clicking turns it green', async () =
 	await mouse.hover(element(demo.frame, 'right'));
 	expect(await screen.findByText('Hovered: Right')).toBeVisible();
 	expect(screen).toMatchScreenSnapshot('hover right');
-	expect(screen.getBy(element(demo.frame, 'right'))).toHaveEdgeStyle('top', {
+	expect(screen.region(element(demo.frame, 'right'))).toHaveEdgeStyle('top', {
 		foreground: '#00d7ff',
 	});
 
 	await mouse.click(element(demo.frame, 'right'));
 	expect(await screen.findByText('Clicked: Right')).toBeVisible();
-	expect(screen.getBy(element(demo.frame, 'right'))).toHaveEdgeStyle('top', {
+	expect(screen.region(element(demo.frame, 'right'))).toHaveEdgeStyle('top', {
 		foreground: '#5fff87',
 	});
 });
@@ -98,11 +98,11 @@ test('a single click highlights the box before activating it', async () => {
 	await app.next();
 	expect(screen.getByText('Hovered: Left')).toBeVisible();
 	expect(screen.getByText('Clicked: None')).toBeVisible();
-	expect(screen.getBy(left)).toHaveEdgeStyle('top', { foreground: '#00d7ff' });
+	expect(screen.region(left)).toHaveEdgeStyle('top', { foreground: '#00d7ff' });
 
 	await app.next();
 	expect(screen.getByText('Clicked: Left')).toBeVisible();
-	expect(screen.getBy(left)).toHaveEdgeStyle('top', { foreground: '#5fff87' });
+	expect(screen.region(left)).toHaveEdgeStyle('top', { foreground: '#5fff87' });
 });
 
 test('dragging from one box to the other clicks neither', async () => {

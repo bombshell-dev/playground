@@ -5,7 +5,6 @@ import {
 	textHasStyle,
 	defineLocator,
 	launchTerminal,
-	regionLocator,
 	textLocator,
 	type TerminalExtensionDefinition,
 } from '../src/index.ts';
@@ -145,8 +144,8 @@ test('querying a region does not claim visibility or require a live child', asyn
 	await expect(terminal.mouse.click(textLocator('READY'), unsupported)).rejects.toMatchObject({
 		code: 'GW_UNSUPPORTED_MODIFIER',
 	});
-	const offscreen = regionLocator({ column: 200, row: 0, width: 5, height: 1 });
-	expect(terminal.screen.getBy(offscreen).visibleBounds).toBeUndefined();
+	const offscreen = terminal.screen.region({ column: 200, row: 0, width: 5, height: 1 });
+	expect(offscreen.visibleBounds).toBeUndefined();
 	await terminal.keyboard.type('x');
 	await terminal.process.waitForExit();
 	expect((await terminal.screen.findByText('READY')).text()).toBe('READY');

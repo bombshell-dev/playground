@@ -233,7 +233,8 @@ report. A single `mouse.click()` queues both reports. The first
 The second shows the green border after release.
 
 The [element helper](test/element.ts) turns a box's measured bounds into a
-fixed region. Look it up again after layout changes. To check the boundary
+rectangle in cells. Mouse actions aim at its visible center. Look it up
+again after layout changes. To check the boundary
 itself, hover columns 11, 12 and 13 directly. The pointer should cross the
 right edge of **Left**, the gap, then the left edge of **Right**.
 

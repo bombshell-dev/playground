@@ -62,7 +62,7 @@ test('moving within one target keeps its shape until quitting resets it', async 
 	const link = element(demo.frame, 'link');
 	await mouse.hover(link);
 	await waitFor(() => expect(screen.current().pointer.shape).toBe('pointer'));
-	const { column, row } = screen.getBy(link).bounds;
+	const { column, row } = link;
 	await mouse.hover({ column, row });
 	await keyboard.press('q');
 

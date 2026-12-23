@@ -1,8 +1,9 @@
-import type { RegionLocator } from './locators.ts';
-import type { ActionReceipt, HoverOptions, MouseOptions, Point } from './types.ts';
+import { CoordinateRangeError } from './errors.ts';
+import { asLocator, type RegionLocator } from './locators.ts';
+import type { ActionReceipt, HoverOptions, MouseOptions, Point, Rect } from './types.ts';
 import type { RegionInspection } from './inspection.ts';
 
-export type MouseTarget = Point | RegionLocator;
+export type MouseTarget = (Point & { width?: never; height?: never }) | Rect | RegionLocator;
 export interface DragOffset {
 	readonly by: { readonly columns: number; readonly rows: number };
 }
@@ -19,8 +20,8 @@ export type PointMouse = {
 	wheel(target: Point, delta: WheelDelta): Promise<ActionReceipt>;
 };
 /**
- * Send terminal mouse reports. Each locator resolves once to the center of
- * its visible cells. Applications control whether mouse reporting is enabled.
+ * Points target one cell. Rectangles and locators target the center of their
+ * visible cells, rounding toward the top left. The app controls mouse reporting.
  */
 export interface LocatedMouse {
 	hover(target: MouseTarget, options?: HoverOptions): Promise<ActionReceipt>;
@@ -28,7 +29,7 @@ export interface LocatedMouse {
 	up(target: MouseTarget, options?: MouseOptions): Promise<ActionReceipt>;
 	click(target: MouseTarget, options?: MouseOptions): Promise<ActionReceipt>;
 	doubleClick(target: MouseTarget, options?: MouseOptions): Promise<ActionReceipt>;
-	/** Drag to another locator, an absolute point, or a signed cell offset. */
+	/** Resolve both targets before button-down. The destination can also be a signed offset. */
 	drag(
 		start: MouseTarget,
 		destination: MouseTarget | DragOffset,
@@ -44,8 +45,12 @@ export function locatedMouse(
 	resolveTarget: (locator: RegionLocator) => Promise<RegionInspection>,
 ): LocatedMouse {
 	const point = async (target: MouseTarget): Promise<Point> => {
-		if (!('resolve' in target)) return target;
-		const region = await resolveTarget(target);
+		if (!('resolve' in target)) {
+			if (target.width === undefined && target.height === undefined) return target;
+			if (target.width === 0 || target.height === 0)
+				throw new CoordinateRangeError('A mouse target must contain at least one cell');
+		}
+		const region = await resolveTarget(asLocator(target));
 		const bounds = region.visibleBounds!;
 		return {
 			column: bounds.column + Math.floor((bounds.width - 1) / 2),

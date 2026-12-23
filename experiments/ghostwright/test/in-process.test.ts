@@ -117,6 +117,54 @@ test('wheel and click resolve the target again and respect application mouse rep
 	);
 });
 
+test('mouse targets the center of visible cells, keeping explicit points exact', async () => {
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 8, rows: 4 },
+	});
+	const { appIO, mouse } = terminal;
+	appIO.output.write('\x1b[?1002h\x1b[?1006h');
+	const box = { column: 1, row: 0, width: 4, height: 3 };
+	await mouse.click(box);
+	expect(appIO.input.read().toString()).toBe('\x1b[<0;3;2M\x1b[<0;3;2m');
+	await mouse.click({ column: box.column, row: box.row });
+	expect(appIO.input.read().toString()).toBe('\x1b[<0;2;1M\x1b[<0;2;1m');
+
+	const edge = { column: 5, row: -1, width: 8, height: 5 };
+	await mouse.drag(box, edge);
+	expect(appIO.input.read().toString()).toBe('\x1b[<0;3;2M\x1b[<32;7;2M\x1b[<0;7;2m');
+	await mouse.wheel(edge, { deltaRows: 1 });
+	expect(appIO.input.read().toString()).toBe('\x1b[<65;7;2M');
+});
+
+test('a rectangle can become visible after resize, without moving the requested bounds', async () => {
+	await using terminal = await createTerminal({
+		transport: streams(),
+		viewport: { columns: 4, rows: 2 },
+	});
+	const { appIO, mouse } = terminal;
+	appIO.output.write('\x1b[?1000h\x1b[?1006h');
+	const bounds = { column: 4, row: 0, width: 5, height: 1 };
+	const click = mouse.click(bounds);
+	bounds.column = 0;
+	await terminal.resize({ columns: 7, rows: 2 });
+	await click;
+	expect(appIO.input.read().toString()).toBe('\x1b[<0;6;1M\x1b[<0;6;1m');
+});
+
+test('empty and invalid rectangles fail before drag sends button-down', async () => {
+	await using terminal = await createTerminal({ transport: streams() });
+	const { appIO, mouse } = terminal;
+	appIO.output.write('\x1b[?1002h\x1b[?1006h');
+	const start = { column: 0, row: 0 };
+	for (const width of [0, -1, 1.5]) {
+		await expect(mouse.drag(start, { ...start, width, height: 1 })).rejects.toMatchObject({
+			code: 'GW_COORDINATE_RANGE',
+		});
+	}
+	expect(appIO.input.readableLength).toBe(0);
+});
+
 test('size replies exclude spare pixels outside the text grid', async () => {
 	await using terminal = await createTerminal({
 		transport: streams(),

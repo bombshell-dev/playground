@@ -21,7 +21,7 @@ Test the application from the outside. Launch its real command under a PTY, inte
 
 Use `screen.getBy` for a required match now, `screen.queryBy` for optional evidence, and `await screen.findBy` to wait for a match. Pass a locator recipe or use the `ByText` forms. The `All` forms return arrays. Results are frozen. Query again inside `waitFor` when checking changing text, styles, or cursor state.
 
-Jest and Vitest can use `ghostwright/jest` and `ghostwright/vitest` to install immediate terminal matchers on their own `expect`. Keep keyboard and mouse input outside retried assertions. Capture observations when intermediate states matter. The README and Vim examples show this style.
+Jest and Vitest can use `ghostwright/jest` and `ghostwright/vitest` to install immediate terminal matchers on their own `expect`. Keep keyboard and mouse input outside retried assertions. Capture observations when intermediate states matter. The README shows this style.
 
 `launchTerminal` supports `await using`; the `withTerminal` callback form also records body failures. Bare disposal cannot detect a test assertion failure. Use the Vitest launch fixture, the callback form, or `trace: 'on'` when artifacts are required.
 
@@ -78,7 +78,7 @@ Keep input outside retry callbacks. Do not add fixed sleeps for readiness or con
 - Matching is literal, case-sensitive, and confined to one physical row.
 - Locator actions are strict: zero matches wait; multiple matches fail.
 - Resolve duplicates with `textLocator(text).nth(index)` or `screen.getByText(text, { within: rect })`.
-- Coordinates are zero-based `{ column, row }`.
+- Coordinates are zero-based `{ column, row }`. Mouse actions target that exact cell. Include `width` and `height` to target the center of the visible rectangle.
 - Locator clicks use ordinary terminal mouse reporting and do not bypass application modes.
 
 ## Actions

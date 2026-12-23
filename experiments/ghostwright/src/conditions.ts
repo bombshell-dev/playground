@@ -1,7 +1,8 @@
 import { uniqueRegion } from './diagnostics.ts';
 import { InvalidOptionsError } from './errors.ts';
 import type { Observation } from './observations.ts';
-import type { RegionLocator } from './locators.ts';
+import { asLocator, type RegionLocator } from './locators.ts';
+import type { Rect } from './types.ts';
 
 /** Fresh state per wait/capture. A condition is reusable; its evaluator is not. */
 export interface ConditionState {
@@ -71,11 +72,12 @@ function duration(milliseconds: number): void {
 /** Defaults to region contents; unrelated screen animation cannot reset it. */
 // oxlint-disable-next-line bombshell-dev/max-params -- query, interval, and independent stability dimension
 export function settled(
-	locator: RegionLocator,
+	target: Rect | RegionLocator,
 	milliseconds = 100,
 	kind: 'region' | 'geometry' = 'region',
 ): Condition {
 	duration(milliseconds);
+	const locator = asLocator(target);
 	return Object.freeze<Condition>({
 		create(startedAt) {
 			let key: string | undefined,

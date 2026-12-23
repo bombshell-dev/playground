@@ -12,8 +12,8 @@ middleware. Existing keyboard methods use this path in both async and Effection 
 import {
 	launchTerminal,
 	captureProgram,
-	regionLocator,
-	textContains,
+	settled,
+	textLocator,
 	type KeyboardMiddleware,
 	type TerminalProgram,
 } from 'ghostwright';
@@ -37,11 +37,10 @@ await using terminal = await launchTerminal({
 });
 await terminal.screen.findByText('Ready');
 
-const viewport = regionLocator({ column: 0, row: 0, width: 80, height: 24 });
 const recording = await terminal.execute(
 	captureProgram(
 		{
-			until: viewport.satisfies(textContains('Complete')),
+			until: settled(textLocator('Complete')),
 		},
 		submit,
 	),
