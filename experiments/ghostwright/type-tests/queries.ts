@@ -15,13 +15,18 @@ import { withTerminal } from '../src/effection/index.ts';
 import type { Operation } from 'effection';
 
 declare const terminal: Awaited<ReturnType<typeof launchTerminal>>;
-const recipe = regionLocator({ column: 0, row: 0, width: 10, height: 1 });
-const region: RegionInspection = terminal.screen.getBy(recipe);
+const bounds = { column: 0, row: 0, width: 10, height: 1 };
+const recipe = regionLocator(bounds);
+const match: RegionInspection = terminal.screen.getBy(recipe);
+const region: RegionInspection = terminal.screen.region(bounds);
+vitestExpect(terminal.screen.cell(0, 0)).toHaveStyle({ bold: true });
+// @ts-expect-error An inspection is a snapshot, not a mouse target.
+terminal.mouse.click(region);
 const optional: RegionInspection | null = terminal.screen.queryBy(recipe);
 const regions: readonly RegionInspection[] = terminal.screen.queryAllBy(recipe);
 const pending: Promise<RegionInspection> = terminal.screen.findBy(recipe);
 const value: Promise<number> = terminal.waitFor(async () => 42);
-void [optional, regions, pending, value];
+void [match, optional, regions, pending, value];
 const jestMatchers: Matchers<void, RegionInspection> = jestExpect(region);
 jestMatchers.toMatchRegion(textContains('ready'));
 jestExpect(region).toContainText('ready');
@@ -66,6 +71,9 @@ fixtureTest('in-process streams and formatter types', async ({ createTerminal })
 
 const native: Operation<string> = withTerminal({ command: '/bin/sh' }, function* (ui) {
 	yield* ui.mouse.drag(recipe, recipe);
+	const cell: RegionInspection = ui.screen.cell(0, 0);
+	const area: RegionInspection = ui.screen.region(cell.bounds);
+	void area;
 	const found: RegionInspection = yield* ui.screen.findBy(recipe);
 	const count: number = yield* ui.waitFor(async () => 42);
 	void count;

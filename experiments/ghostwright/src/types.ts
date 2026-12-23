@@ -1,3 +1,4 @@
+import type { RegionInspection } from './inspection.ts';
 import type { TerminalTransport } from './terminal/in-process.ts';
 import type { RecordingRenderer } from './tracing/recording.ts';
 import type { KeyboardMiddleware } from './operations.ts';
@@ -434,6 +435,11 @@ export interface CellChange {
 }
 export interface ScreenReader {
 	current(): ScreenSnapshot;
+	/** Inspect one zero-based cell in the current snapshot, even off screen. */
+	cell(column: number, row: number): RegionInspection;
+	/** Keep the requested bounds and inspect only the cells inside the viewport. */
+	region(bounds: Rect): RegionInspection;
+	/** Read a raw cell. Throws if the point is outside the viewport. */
 	getCell(point: Point): ScreenCell;
 	/** Every cell inside `rect`, row-major, for style and border inspection. */
 	getCells(rect: Rect): readonly ScreenCell[];

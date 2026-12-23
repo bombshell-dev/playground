@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { CoordinateRangeError } from '../src/errors.ts';
 import {
 	createEmulator,
 	parseRecording,
@@ -13,6 +14,46 @@ test('a renderer can inspect the styled cell immediately after writing bytes', a
 	expect(emulator.screen.getByText('Save', { style: { bold: true } }).text()).toBe('Save');
 	expect('appIO' in emulator).toBe(false);
 	expect('keyboard' in emulator).toBe(false);
+});
+
+test('cell and region keep the draw they inspected', async () => {
+	await using emulator = await createEmulator({ viewport: { columns: 6, rows: 2 } });
+	const { screen, write } = emulator;
+	write('Top\r\nSave');
+	const bounds = { column: 0, row: 1, width: 4, height: 1 };
+	const button = screen.region(bounds);
+	const letter = screen.cell(2, 1);
+	expect(letter.bounds).toEqual({ column: 2, row: 1, width: 1, height: 1 });
+	expect(letter.cells()[0]).toBe(screen.getCell({ column: 2, row: 1 }));
+	expect(Object.isFrozen(letter)).toBe(true);
+	expect(Object.isFrozen(button)).toBe(true);
+
+	write('\rQuit');
+	expect(button.text()).toBe('Save');
+	expect(letter.text()).toBe('v');
+	expect(screen.region(bounds).text()).toBe('Quit');
+	expect(screen.cell(2, 1).text()).toBe('i');
+});
+
+test('inspection clips visible cells but preserves the requested bounds', async () => {
+	await using emulator = await createEmulator({ viewport: { columns: 4, rows: 2 } });
+	const { screen } = emulator;
+	emulator.write('ABCD\r\nEFGH');
+	const bounds = { column: -1, row: 1, width: 3, height: 2 };
+	const corner = screen.region(bounds);
+	expect(corner.bounds).toEqual(bounds);
+	expect(corner.visibleBounds).toEqual({ column: 0, row: 1, width: 2, height: 1 });
+	expect(corner.text()).toBe('EF');
+	expect(corner.edge('left').cells()).toEqual([]);
+
+	for (const outside of [screen.cell(4, 0), screen.region({ ...bounds, row: -3 })]) {
+		expect(outside.visibleBounds).toBeUndefined();
+		expect(outside.cells()).toEqual([]);
+		expect(outside.text()).toBe('');
+	}
+	expect(() => screen.getCell({ column: 4, row: 0 })).toThrow(CoordinateRangeError);
+	expect(() => screen.cell(0.5, 0)).toThrow(CoordinateRangeError);
+	expect(() => screen.region({ ...bounds, height: -1 })).toThrow(CoordinateRangeError);
 });
 
 test('resize and redraw replay without an application to answer VT queries', async () => {

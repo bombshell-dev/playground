@@ -1,11 +1,5 @@
 import { expect as base } from 'jsr:@std/expect@1.0.17';
-import {
-	createRecorder,
-	createEmulator,
-	createTerminal,
-	streams,
-	regionLocator,
-} from 'ghostwright';
+import { createRecorder, createEmulator, createTerminal, streams } from 'ghostwright';
 import { withTerminalMatchers } from 'ghostwright/deno';
 import { render, renderRecordingHtml } from 'ghostwright/viewer';
 
@@ -15,7 +9,7 @@ Deno.test('Deno matchers use terminal cells and preserve ordinary assertions', a
 	await using terminal = await createEmulator({ viewport: { columns: 12, rows: 2 } });
 	const { screen, write } = terminal;
 	write('\x1b[2;4H\x1b[38;2;255;0;0;48;2;0;0;255m▎');
-	const cell = screen.getBy(regionLocator({ column: 3, row: 1, width: 1, height: 1 }));
+	const cell = screen.cell(3, 1);
 	expect(cell).toHaveTextStyle('▎', { foreground: '#ff0000', background: '#0000ff' });
 	expect(cell).not.toHaveStyle({ background: '#121216' });
 	expect(screen.queryByText('missing')).not.toBeVisible();

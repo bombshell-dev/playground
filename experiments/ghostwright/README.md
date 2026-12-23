@@ -106,6 +106,15 @@ All three require a unique match. Narrow the search with `style`, `within`
 or `exact`. Use a [locator](docs/interaction-recipes.md#click-visible-text)
 to find a target again when you click it.
 
+When you know the coordinates, inspect the current draw directly.
+Columns and rows start at zero.
+
+```ts
+expect(screen.cell(3, 2)).toHaveStyle({ background: '#ff0000' });
+const header = screen.region({ column: 0, row: 0, width: 40, height: 1 });
+expect(header.text()).toContain('Save');
+```
+
 [Check cells and styles](docs/choosing-assertions.md) ·
 [Snapshot a screen](docs/test-runners.md#snapshot-a-terminal-screen) ·
 [Write a matcher](docs/scoped-execution.md#matchers)

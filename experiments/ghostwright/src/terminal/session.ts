@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { describeScreen } from '../diagnostics.ts';
+import { RegionInspection } from '../inspection.ts';
 import { call, type Operation, type Scope } from 'effection';
 // oxlint-disable-next-line no-restricted-imports -- path module needed for path resolution
 import { resolve } from 'node:path';
@@ -1059,6 +1060,8 @@ export class TerminalSession {
 	}
 	screen: ScreenReader = {
 		current: () => this.#snapshot,
+		cell: (column, row) => this.screen.region({ column, row, width: 1, height: 1 }),
+		region: (bounds) => new RegionInspection(this.#snapshot, bounds),
 		getCell: (p: Point) => {
 			this.#point(p);
 			return this.#snapshot.lines[p.row].cells[p.column];
