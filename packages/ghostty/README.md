@@ -1,13 +1,16 @@
 # Native screenshots from a Ghostwright recording
 
-Render a trusted recording without running the app. On Linux x64 with glibc,
-install both archives from the same [Ghostwright release](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview).
-The renderer needs Mesa EGL. On Ubuntu 24.04 with Node 24, run
+Replay a trusted recording without running the app. Install both archives
+from the same [Ghostwright release](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview)
+with Node 24. One renderer package works on all three targets.
+
+- Apple Silicon and Intel Macs use Metal. A display-capable Metal device is required.
+- Linux x64 uses glibc and Mesa EGL. On Ubuntu 24.04, install
+  `libegl1 libegl-mesa0 libgl1-mesa-dri` with apt.
 
 ```sh
-sudo apt-get install libegl1 libegl-mesa0 libgl1-mesa-dri
 release=https://github.com/bombshell-dev/playground/releases/download/ghostwright-preview
-npm install -D "$release/ghostwright.tgz" "$release/ghostwright-ghostty-linux-x64.tgz"
+npm install -D "$release/ghostwright.tgz" "$release/ghostwright-ghostty.tgz"
 ```
 
 For repeatable installs, replace `ghostwright-preview` with the pinned tag
@@ -87,8 +90,7 @@ Build dependencies need network access or a populated Zig cache.
 - **macOS** uses Metal, an unattached NSView, CoreText and IOSurface readback.
   Install the macOS SDK. If the offline Metal toolchain is absent, the build
   patches the shader loader in the temporary export to compile the original
-  shaders at runtime. The standalone Metal prototype ran on Apple Silicon.
-  The integrated replay executable still needs verification on macOS.
+  shaders at runtime. The Mac builds use ad hoc code signatures.
 
 From the Playground root, run the following commands. GIF output uses FFmpeg.
 
@@ -104,8 +106,7 @@ pnpm --filter @ghostwright/ghostty render "$dir/link.json" "$dir/final.png"
 pnpm --filter @ghostwright/ghostty render "$dir/cursors.json" "$dir/cursors.gif"
 ```
 
-The Linux x64 CI job builds the renderer from the same lockfile as the Wasm
-backend. Set `GHOSTWRIGHT_RENDERER` to an absolute path before building to
+The renderer builds use the same Ghostty revision as the Wasm backend. Set `GHOSTWRIGHT_RENDERER` to an absolute path before building to
 install and test the executable there. CI runs both native suites with Mesa
 software rendering. For screenshot mismatches, download the
 `ghostwright-native-screenshots` artifact from the workflow run to inspect

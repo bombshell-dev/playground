@@ -8,7 +8,7 @@ pinned="ghostwright-$GITHUB_SHA"
 preview=ghostwright-preview
 url="https://github.com/$GH_REPO"
 cd "${1:?Pass the directory containing the tested archives}"
-archives=(ghostwright.tgz ghostwright-ghostty-linux-x64.tgz)
+archives=(ghostwright.tgz ghostwright-ghostty.tgz)
 checksums=$(sha256sum "${archives[@]}")
 notes=$(cat <<NOTES
 [Source]($url/tree/$GITHUB_SHA/experiments/ghostwright) · [Test run]($url/actions/runs/$GITHUB_RUN_ID)
@@ -23,11 +23,12 @@ node node_modules/ghostwright/examples/first-test.mjs
 The same archive supports stream tests on Windows, macOS and Linux.
 PTY hosts are included for Linux and macOS on x64 and ARM64.
 
-For [native screenshots]($url/tree/$GITHUB_SHA/packages/ghostty) on Linux x64
-with glibc, install Mesa EGL and the optional renderer alongside Ghostwright.
+For [native screenshots]($url/tree/$GITHUB_SHA/packages/ghostty), install the
+optional renderer alongside Ghostwright. It uses Metal on Apple Silicon and
+Intel Macs, and Mesa EGL on Linux x64 with glibc.
 
 \`\`\`sh
-npm install -D $url/releases/download/$pinned/ghostwright-ghostty-linux-x64.tgz
+npm install -D $url/releases/download/$pinned/ghostwright-ghostty.tgz
 \`\`\`
 
 SHA-256

@@ -5,7 +5,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 ghostwright=$(cd "$here/../../../experiments/ghostwright" && pwd)
 source_dir=${GHOSTTY_SOURCE:-"$ghostwright/.cache/ghostty"}
 read -r revision version zig_version < <(node -p 'const lock = require(process.argv[1]); [lock.ghostty.commit, lock.ghostty.version, lock.zigVersion].join(" ")' "$ghostwright/ghostty.lock.json")
-dest=${GHOSTWRIGHT_RENDERER:-"$here/../dist/ghostty-render"}
+platform=$(node -p 'process.platform + "-" + process.arch')
+dest=${GHOSTWRIGHT_RENDERER:-"$here/../dist/ghostty-render-$platform"}
 [[ $dest == /* ]] || dest="$PWD/$dest"
 mkdir -p "$(dirname "$dest")"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ghostty-probe.XXXXXXXX")
@@ -18,9 +19,9 @@ cp "$here/"{build.zig,main.c} .
 cp "$here/"{offscreen,pointer,metal_capture,mesa_capture}.zig src/
 if [[ $(uname -s) == Darwin ]]; then
   cp "$here/surface.m" .
-  if ! xcrun --find metal >/dev/null 2>&1 || ! xcrun --find metallib >/dev/null 2>&1; then
+  if ! xcrun -sdk macosx metal --version >/dev/null 2>&1 || ! xcrun --find metallib >/dev/null 2>&1; then
     echo "Using runtime Metal shader compilation in the disposable export" >&2
-    patch -p1 < "$here/runtime-shaders.patch"
+    git apply "$here/runtime-shaders.patch"
   fi
   backend=(-Demit-macos-app=false -Drenderer=metal)
 else

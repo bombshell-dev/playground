@@ -6,7 +6,19 @@ import '@ghostwright/ghostty/vitest';
 import { PNG } from 'pngjs';
 import { expect, test } from 'vitest';
 
-test('a Kitty image is visible before the first resize', async () => {
+const noMetal = process.platform === 'darwin' && process.env.GHOSTWRIGHT_EXPECT_NO_METAL === '1';
+
+test.runIf(noMetal)('the packaged renderer reports a missing Metal device', async () => {
+	const recorder = createRecorder();
+	await using terminal = await createTerminal({ transport: streams(), extensions: [recorder] });
+	terminal.appIO.output.write('hello');
+	await expect(screenshot(recorder.snapshot())).rejects.toMatchObject({
+		code: 'GW_RENDER_FAILED',
+		message: expect.stringContaining('Ghostty replay failed: NoMetalDevice'),
+	});
+});
+
+test.skipIf(noMetal)('a Kitty image is visible before the first resize', async () => {
 	const recorder = createRecorder();
 	await using terminal = await createTerminal({
 		transport: streams(),
@@ -20,9 +32,17 @@ test('a Kitty image is visible before the first resize', async () => {
 	const recording = recorder.snapshot();
 	const png = await screenshot(recording);
 	const { data } = PNG.sync.read(png);
+	// The Metal path converts an 8-bit Display P3 surface back to sRGB.
+	const tolerance = process.platform === 'darwin' ? 8 : 0;
 	let count = 0;
 	for (let i = 0; i < data.length; i += 4) {
-		if (data.readUInt32BE(i) === 0xff0000ff) count++;
+		if (
+			data[i] >= 255 - tolerance &&
+			data[i + 1] <= tolerance &&
+			data[i + 2] <= tolerance &&
+			data[i + 3] === 255
+		)
+			count++;
 	}
 	expect(count).toBe(4);
 	const replay = await ghostty({ pixelRatio: 1 })(recording);

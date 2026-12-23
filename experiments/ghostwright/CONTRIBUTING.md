@@ -25,12 +25,16 @@ architectures also run the default private PTY and launch commands. Windows
 tests the explicit streams transport and checks that the default raises
 `GW_UNSUPPORTED_PLATFORM` until there is a ConPTY host.
 
-On Linux x64, CI also builds [the native Ghostty renderer](../../packages/ghostty)
-and packs it separately. After building both the core preview and the native
-renderer, run `bash ../../packages/ghostty/pack-preview.sh`. It installs both
-archives in a temporary directory and checks the screenshot, replay and
-Vitest matcher against a Kitty image before copying the companion archive
-to `.cache/preview/`.
+CI builds [the native renderer](../../packages/ghostty) on Apple Silicon,
+Intel Mac and Linux x64 runners. The Linux job packs all three executables
+in one optional archive. Each platform installs it outside the workspace and
+checks Kitty graphics, replay and the Vitest matcher. Mac runners without a
+display-capable Metal device check the installed executable's signature and
+startup error and report the skipped pixel check in the job summary.
+
+After building the core preview and native renderer locally, run
+`bash ../../packages/ghostty/pack-preview.sh` to test a single-platform archive.
+CI uses `--release` to require all three executables and their license files.
 
 ## Publish a GitHub preview
 
@@ -39,7 +43,7 @@ and check **Publish this build**. Pull requests and unchecked runs only
 produce temporary Actions artifacts.
 
 After every platform passes, the publishing job uploads `ghostwright.tgz`
-and `ghostwright-ghostty-linux-x64.tgz` to two GitHub prereleases.
+and `ghostwright-ghostty.tgz` to two GitHub prereleases.
 `ghostwright-<full commit SHA>` pins both archives for reproducible installs.
 `ghostwright-preview` follows the most recently published build. Release notes
 link to the test run and include pinned install commands and both SHA-256
