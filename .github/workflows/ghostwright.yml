@@ -87,7 +87,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           test "$(node -p 'process.platform + "-" + process.arch')" = "$TARGET"
-          bash native/build.sh -Dcpu=baseline
+          # Resolve Zig before build.sh enters its temporary Ghostty checkout.
+          mise exec -- bash native/build.sh -Dcpu=baseline
           if [[ $RUNNER_OS == macOS ]]; then
             binary="dist/ghostty-render-$TARGET"
             lipo "$binary" -verify_arch "$(uname -m)"
