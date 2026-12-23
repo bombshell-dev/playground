@@ -82,7 +82,7 @@ export function defineScreenLocator(
 	return query(source, undefined, (observation) => resolve(observation.screen));
 }
 
-/** Fixed coordinates are an explicit alternative to semantic location. */
+/** Reuse fixed bounds for actions and conditions. For immediate inspection use screen.region(). */
 export function regionLocator(bounds: Rect): RegionLocator {
 	const copy = Object.freeze({ ...bounds });
 	return defineScreenLocator(JSON.stringify(copy), () => [copy]);

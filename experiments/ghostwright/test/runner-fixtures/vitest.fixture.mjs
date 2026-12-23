@@ -6,7 +6,6 @@ import {
 	createTerminal as openTerminal,
 	pty,
 	streams,
-	regionLocator,
 	defineMatchers,
 	textContains,
 } from 'ghostwright';
@@ -104,9 +103,7 @@ test('real Vitest assertions use frozen terminal evidence and local matchers', a
 	expect(greeting).toShowGreeting('Ryan');
 	expect(greeting).not.toContainText('Ada');
 	expect(screen.queryByText('missing')).not.toBeVisible();
-	expect(
-		screen.getBy(regionLocator({ column: 200, row: 0, width: 1, height: 1 })),
-	).not.toBeVisible();
+	expect(screen.cell(200, 0)).not.toBeVisible();
 });
 
 if (process.env.GHOSTWRIGHT_NEGATIVE) {

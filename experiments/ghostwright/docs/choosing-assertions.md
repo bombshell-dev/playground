@@ -35,19 +35,30 @@ const second = screen.getBy(textLocator('Open').nth(1));
 
 Prefer a meaningful region or style filter when order can change. Use `terminal.history.findText` for retained scrollback. For a control identified by its position relative to a visual landmark, use [a screen locator](scoped-execution.md#screen-locators).
 
-## Wait for a value to change
-
-A locator is reusable. Each query returns a frozen inspection of one observation. If the same region changes from “Saving” to “Saved”, finding the region alone can return too early.
+## Inspect known coordinates
 
 ```ts
-import { regionLocator } from 'ghostwright';
+const mark = screen.cell(3, 2);
+const panel = screen.region({ column: 0, row: 1, width: 20, height: 4 });
+expect(mark).toHaveStyle({ bold: true });
+expect(panel.edge('top')).toContainText('Save');
+```
 
-const status = regionLocator({ column: 0, row: 0, width: 40, height: 1 });
+Both return a frozen inspection of the current draw. Coordinates are zero-based, in cells. `bounds` keeps the requested rectangle. `visibleBounds` is its intersection with the viewport. A fully offscreen region has no visible bounds, an empty `cells()` array and empty `text()`. Coordinates and dimensions must be safe integers, and dimensions must be nonnegative.
+
+Use `screen.getCell({ column, row })` for a raw cell. It throws outside the viewport.
+
+## Wait for a value to change
+
+Read the region inside `waitFor` so each attempt sees the latest draw. A region saved before the action keeps its original contents.
+
+```ts
+const status = { column: 0, row: 0, width: 40, height: 1 };
 await screen.findByText('Ready');
-const before = screen.getBy(status);
+const before = screen.region(status);
 await keyboard.press('Enter');
 await waitFor(() => {
-	expect(screen.getBy(status)).toContainText('Saved');
+	expect(screen.region(status)).toContainText('Saved');
 	expect(screen.queryByText('Saving')).toBeNull();
 });
 expect(before).toContainText('Ready');
@@ -64,14 +75,16 @@ await waitFor(() => expect(screen.queryByText('Loading')).toBeNull(), { settleMs
 
 `settleMs` measures time since the last visual change of the whole screen, including the cursor, styles, buffer, and viewport. Earlier quiet time counts. An absence check can therefore succeed before an application starts work. First establish that the action took effect, for example by waiting for a completion label.
 
-The default timeout is 4000 ms. Set `assertionTimeoutMs` on the terminal or `timeoutMs` on an individual wait. Keep the test runner's timeout long enough to report a useful failure. For a region that settles while other parts of the screen keep animating, use `capture({ until: settled(status, 100) }, body)`.
+The default timeout is 4000 ms. Set `assertionTimeoutMs` on the terminal or `timeoutMs` on an individual wait. Keep the test runner's timeout long enough to report a useful failure.
+
+To ignore animation outside the status line, use `settled(regionLocator(status), 100)` as the capture condition. The locator reads the same coordinates on each draw. It won't follow the status line if it moves.
 
 ## Inspect styles, cells, and the cursor
 
 ```ts
 expect(screen.getByText('Submit')).toHaveStyle({ inverse: true });
 expect(screen.getByText('Error')).toHaveStyle({ foreground: '#ff0000' });
-await waitFor(() => expect(screen.getBy(status)).toContainCursor({ visible: true }));
+await waitFor(() => expect(screen.region(status)).toContainCursor({ visible: true }));
 ```
 
 `toHaveStyle` checks all leading cells of the selected region. `toHaveTextStyle` checks a matching substring. `toHaveEdgeStyle` requires the entire specified edge. Use `match.bounds`, `match.visibleBounds`, `match.cells()`, and `match.cursor()` for geometry or custom assertions. Adapter metadata can identify a focused DOM element. A visible caret or highlight requires separate terminal evidence.

@@ -214,7 +214,7 @@ test('style assertions and text queries both require the entire wide cell', asyn
 	const style = { bold: true };
 	for (const width of [1, 2]) {
 		const within = { column: 0, row: 0, width, height: 1 };
-		const region = terminal.screen.getBy(regionLocator(within));
+		const region = terminal.screen.region(within);
 		expect(textHasStyle('界', style)(region).pass).toBe(width === 2);
 		expect(!!terminal.screen.queryByText('界', { within, style })).toBe(width === 2);
 	}

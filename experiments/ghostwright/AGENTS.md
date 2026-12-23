@@ -121,7 +121,9 @@ Use retained revisions for transient checks. The current snapshot may already ha
 ```ts
 const snapshot = terminal.screen.current();
 const text = terminal.screen.getText();
-const cell = terminal.screen.getCell({ column: 0, row: 0 });
+const cell = terminal.screen.cell(0, 0);
+const header = terminal.screen.region({ column: 0, row: 0, width: 40, height: 1 });
+const rawCell = terminal.screen.getCell({ column: 0, row: 0 });
 const changes = terminal.screen.changedCells(previousSnapshot);
 const raw = terminal.screen.rawOutput();
 const clipboard = terminal.screen.clipboard();

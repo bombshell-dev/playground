@@ -1,5 +1,5 @@
 import { close, createTerm, detectTerminal, fixed, grow, open, text } from '@bomb.sh/tty';
-import { createEmulator, regionLocator } from 'ghostwright';
+import { createEmulator } from 'ghostwright';
 import { test } from 'ghostwright/vitest';
 import { expect } from 'vitest';
 import { element } from './element.ts';
@@ -22,7 +22,7 @@ test('all four edges of an 8 by 4 box are white', async () => {
 	]);
 	write(frame.output);
 
-	const box = screen.getBy(regionLocator({ column: 0, row: 0, width: 8, height: 4 }));
+	const box = screen.region({ column: 0, row: 0, width: 8, height: 4 });
 	expect(box.text()).toBe(['┌──────┐', '│      │', '│      │', '└──────┘'].join('\n'));
 	for (const edge of ['top', 'right', 'bottom', 'left'] as const) {
 		expect(box).toHaveEdgeStyle(edge, { foreground: '#ffffff' });

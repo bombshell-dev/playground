@@ -1,7 +1,7 @@
 import { expect, test } from '@jest/globals';
 // oxlint-disable-next-line import/no-unassigned-import -- Register Jest's terminal matchers.
 import 'ghostwright/jest';
-import { withTerminal, regionLocator, textContains } from 'ghostwright';
+import { withTerminal, textContains } from 'ghostwright';
 import { checkScreenSnapshots } from './screen.mjs';
 
 test('a color change affects only the screen snapshot', () => checkScreenSnapshots(expect));
@@ -17,9 +17,7 @@ test('real Jest assertions inspect terminal evidence', async () => {
 			expect(greeting).toContainText('Ryan');
 			expect(greeting).not.toContainText('Ada');
 			expect(screen.queryByText('missing')).not.toBeVisible();
-			expect(
-				screen.getBy(regionLocator({ column: 200, row: 0, width: 1, height: 1 })),
-			).not.toBeVisible();
+			expect(screen.cell(200, 0)).not.toBeVisible();
 		},
 	);
 });
