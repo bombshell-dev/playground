@@ -63,6 +63,7 @@ jobs:
     outputs:
       artifact: ${{ steps.replays.outputs.artifact-id }}
       preview: ${{ steps.preview.outputs.artifact-id }}
+      ghostty: ${{ steps.ghostty.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
@@ -193,7 +194,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y libegl-dev libegl-mesa0 libgl1-mesa-dri
-          pnpm --filter @ghostwright/ghostty build:native
+          pnpm --filter @ghostwright/ghostty build:native -Dcpu=baseline
       - name: Test native pointer artwork and TTY replay
         id: native
         if: ${{ !cancelled() && steps.renderer.outcome == 'success' }}
@@ -202,6 +203,22 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
           FONTCONFIG_FILE: ${{ github.workspace }}/packages/ghostty/native/test-fontconfig.xml
         run: pnpm --no-bail --filter @ghostwright/ghostty --filter @ghostwright/tty test:ghostty
+      - name: Install both previews and render Kitty graphics outside the workspace
+        working-directory: packages/ghostty
+        env:
+          GHOSTWRIGHT_RENDERER: ${{ runner.temp }}/ghostty-render
+          ZIG_LOCAL_PKG_DIR: ${{ github.workspace }}/experiments/ghostwright/.cache/ghostty/zig-pkg
+          LIBGL_ALWAYS_SOFTWARE: '1'
+        run: bash pack-preview.sh
+      - name: Upload the tested Linux x64 renderer
+        id: ghostty
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ghostwright-ghostty-linux-x64
+          path: experiments/ghostwright/.cache/preview/ghostwright-ghostty-linux-x64.tgz
+          include-hidden-files: true
+          retention-days: 14
+          if-no-files-found: error
       - name: Upload native screenshot comparisons
         if: ${{ failure() && steps.native.outcome == 'failure' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -256,10 +273,10 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.terminal-tests.outputs.preview }}
+          artifact-ids: ${{ needs.terminal-tests.outputs.preview }},${{ needs.terminal-tests.outputs.ghostty }}
           path: ${{ runner.temp }}/preview
           merge-multiple: true
-      - name: Publish the tested archive to GitHub Releases
+      - name: Publish the tested archives to GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash experiments/ghostwright/scripts/publish-preview.sh "$RUNNER_TEMP/preview"

@@ -25,18 +25,25 @@ architectures also run the default private PTY and launch commands. Windows
 tests the explicit streams transport and checks that the default raises
 `GW_UNSUPPORTED_PLATFORM` until there is a ConPTY host.
 
+On Linux x64, CI also builds [the native Ghostty renderer](../../packages/ghostty)
+and packs it separately. After building both the core preview and the native
+renderer, run `bash ../../packages/ghostty/pack-preview.sh`. It installs both
+archives in a temporary directory and checks the screenshot, replay and
+Vitest matcher against a Kitty image before copying the companion archive
+to `.cache/preview/`.
+
 ## Publish a GitHub preview
 
 In **Actions → Ghostwright → Run workflow**, select the default branch
 and check **Publish this build**. Pull requests and unchecked runs only
-produce the temporary Actions artifact.
+produce temporary Actions artifacts.
 
-After every platform passes, the publishing job uploads the tested
-`ghostwright.tgz` to two GitHub prereleases. `ghostwright-<full commit SHA>`
-pins the archive for reproducible installs. `ghostwright-preview` follows the
-most recently published build. Its release notes link to the test run and
-include the pinned install command and SHA-256 digest. A retry refuses to
-overwrite a pinned archive with different bytes.
+After every platform passes, the publishing job uploads `ghostwright.tgz`
+and `ghostwright-ghostty-linux-x64.tgz` to two GitHub prereleases.
+`ghostwright-<full commit SHA>` pins both archives for reproducible installs.
+`ghostwright-preview` follows the most recently published build. Release notes
+link to the test run and include pinned install commands and both SHA-256
+digests. A retry refuses to overwrite a pinned archive with different bytes.
 
 ## Build from source
 

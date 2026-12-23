@@ -63,7 +63,7 @@ expect.extend({
 });
 
 declare module 'vitest' {
-	interface Assertion<T> {
+	interface Matchers<T> {
 		/** Compare a live screen or saved recording to a platform-specific Ghostty PNG. */
 		toMatchScreenshot(name: string, options?: ScreenshotOptions): Promise<void>;
 	}

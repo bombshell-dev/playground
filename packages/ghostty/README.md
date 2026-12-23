@@ -1,8 +1,18 @@
 # Native screenshots from a Ghostwright recording
 
-This experimental Playground package renders a saved recording without
-running the app. Ghostwright's normal queries and recording work without
-any native rendering dependencies.
+Render a trusted recording without running the app. On Linux x64 with glibc,
+install both archives from the same [Ghostwright release](https://github.com/bombshell-dev/playground/releases/tag/ghostwright-preview).
+The renderer needs Mesa EGL. On Ubuntu 24.04 with Node 24, run
+
+```sh
+sudo apt-get install libegl1 libegl-mesa0 libgl1-mesa-dri
+release=https://github.com/bombshell-dev/playground/releases/download/ghostwright-preview
+npm install -D "$release/ghostwright.tgz" "$release/ghostwright-ghostty-linux-x64.tgz"
+```
+
+For repeatable installs, replace `ghostwright-preview` with the pinned tag
+from the release notes. The package includes the executable and the
+`@ghostwright/ghostty/vitest` matcher. No Zig toolchain is required.
 
 ```ts
 import { readFile, writeFile } from 'node:fs/promises';
@@ -24,8 +34,7 @@ in link targets. Render only trusted fixtures.
 
 ## Render a captured interaction
 
-After [building the renderer](#build-and-try-it), choose it as a terminal
-default or pass it to `render` when exporting a particular clip.
+Choose a terminal default or pass a renderer to `render` for one clip.
 
 ```ts
 import { writeFile } from 'node:fs/promises';
@@ -52,6 +61,17 @@ between densities. Use `render(clip, { renderer: null })` for cells alone.
 
 `screenshot()` and `renderFrames()` default to 1× to preserve existing
 baselines. Both accept `{ pixelRatio: 2 }`.
+
+Ghostty uses its own font metrics and window padding. A recording's grid
+size carries over, but its simulated cell dimensions can differ from the
+rendered cells. Use `screen.current().graphics` to assert placement sizes
+and offsets. PNGs combine text and graphics into one image.
+
+For the same bundled fonts as Linux CI, set
+`FONTCONFIG_FILE="$PWD/node_modules/@ghostwright/ghostty/test-fontconfig.xml"`
+in the test environment. The Linux executable is based in part on the work
+of the [FreeType Team](https://freetype.org). The archive includes dependency
+notices in `licenses/`.
 
 ## Build and try it
 

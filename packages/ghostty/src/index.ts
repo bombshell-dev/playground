@@ -59,7 +59,7 @@ async function render(
 ): Promise<Buffer[]> {
 	const binary =
 		process.env.GHOSTWRIGHT_RENDERER ??
-		fileURLToPath(new URL('../.cache/ghostty-render', import.meta.url));
+		fileURLToPath(new URL('../dist/ghostty-render', import.meta.url));
 	const input = JSON.stringify(recording);
 	if (Buffer.byteLength(input) > 8 * 1024 * 1024)
 		throw new RenderError('Native replay exceeds 8 MiB');

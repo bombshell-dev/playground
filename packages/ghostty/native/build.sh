@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 ghostwright=$(cd "$here/../../../experiments/ghostwright" && pwd)
 source_dir=${GHOSTTY_SOURCE:-"$ghostwright/.cache/ghostty"}
 read -r revision version zig_version < <(node -p 'const lock = require(process.argv[1]); [lock.ghostty.commit, lock.ghostty.version, lock.zigVersion].join(" ")' "$ghostwright/ghostty.lock.json")
-dest=${GHOSTWRIGHT_RENDERER:-"$here/../.cache/ghostty-render"}
+dest=${GHOSTWRIGHT_RENDERER:-"$here/../dist/ghostty-render"}
 [[ $dest == /* ]] || dest="$PWD/$dest"
 mkdir -p "$(dirname "$dest")"
 work=$(mktemp -d "${TMPDIR:-/tmp}/ghostty-probe.XXXXXXXX")
