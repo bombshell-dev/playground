@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { launchTerminal, regionLocator, textContains } from '../src/index.ts';
+import { launchTerminal, settled, textLocator } from '../src/index.ts';
 
 const options = {
 	command: process.execPath,
@@ -18,9 +18,7 @@ test('await using owns pending work, the child process, and escaped handles', as
 	const pending = terminal
 		.capture(
 			{
-				until: regionLocator({ column: 0, row: 0, width: 10, height: 1 }).satisfies(
-					textContains('never'),
-				),
+				until: settled(textLocator('never')),
 			},
 			async () => {},
 		)

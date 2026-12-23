@@ -209,7 +209,17 @@ await terminal.screen.findByText('Saved', { settleMs: 100 });
 
 The locator resolves to cell geometry and performs ordinary terminal mouse behavior. If mouse reporting is disabled, no bytes are delivered to the child and the receipt reports `bytesWritten: 0`.
 
-A locator action waits for a visible target and fails immediately on ambiguity. The application controls mouse reporting. `hover`, `click`, `doubleClick`, `down`, `up`, and `wheel` all accept a point or a locator. Drag resolves both endpoints once before pressing the button, as in `await mouse.drag(textLocator('File'), textLocator('Archive'))`. Its destination can also be a point or an offset such as `{ by: { columns: 8, rows: 0 } }`. Invalid destinations fail before button-down.
+Every mouse action accepts a point, a rectangle, or a locator. The application controls mouse reporting.
+
+```ts
+const bounds = { column: 3, row: 2, width: 5, height: 3 };
+await mouse.click(bounds); // Center cell (5, 3)
+await mouse.click({ column: 3, row: 2 }); // Top-left cell
+```
+
+Rectangles and locators target the center of the visible cells. Ties go to the left or upper cell. If the rectangle is offscreen, the action waits for it to intersect the viewport. Empty rectangles and ambiguous locators fail immediately.
+
+Drag resolves both endpoints before pressing the button, as in `await mouse.drag(textLocator('File'), textLocator('Archive'))`. Its destination can also be an offset such as `{ by: { columns: 8, rows: 0 } }`. Invalid destinations fail before button-down.
 
 ## Coordinate mouse interaction
 

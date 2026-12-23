@@ -44,7 +44,8 @@ const demo = await createPointerDemo(appIO);
 const app = terminal.run(demo.run, { manual: true });
 await app.ready;
 
-await mouse.click(element(demo.frame, 'left'));
+const bounds = element(demo.frame, 'left');
+await mouse.click(bounds);
 
 await app.next();
 expect(screen.getByText('Hovered: Left')).toBeVisible();
@@ -53,6 +54,10 @@ expect(screen.getByText('Clicked: None')).toBeVisible();
 await app.next();
 expect(screen.getByText('Clicked: Left')).toBeVisible();
 ```
+
+The [element helper](../../packages/tty/test/element.ts) returns a rectangle in
+terminal cells. The click targets its visible center. Pass `{ column, row }`
+to target a specific cell.
 
 `app.ready` waits for the first `yield`. Each `app.next()` runs to the next
 `yield`. Both wait for Ghostty to update the screen. Omit `manual` and

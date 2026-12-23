@@ -46,6 +46,6 @@ test('two equal panels share an odd number of columns without sharing a cell', a
 	write(frame.output);
 
 	// Column 20 is centered exactly on the boundary. It belongs to the right panel.
-	expect(screen.getBy(element(frame, 'left')).text()).toBe('L'.padEnd(20));
-	expect(screen.getBy(element(frame, 'right')).text()).toBe('R'.padEnd(21));
+	expect(screen.region(element(frame, 'left')).text()).toBe('L'.padEnd(20));
+	expect(screen.region(element(frame, 'right')).text()).toBe('R'.padEnd(21));
 });

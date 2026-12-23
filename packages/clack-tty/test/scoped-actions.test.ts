@@ -4,7 +4,6 @@ import 'ghostwright/vitest';
 import { expect, test } from 'vitest';
 import {
 	defineScreenLocator,
-	regionLocator,
 	withTerminal,
 	type AsyncExecution,
 	type TerminalLaunchOptions,
@@ -40,7 +39,9 @@ const cases = [
 		name: 'spatial',
 		described: false,
 		submit: spatialSubmit,
-		status: regionLocator({ column: 0, row: 0, width: 40, height: 1 }),
+		status: defineScreenLocator('status line', ({ viewport }) => [
+			{ column: 0, row: 0, width: viewport.columns, height: 1 },
+		]),
 		path: 'panel >> submit',
 	},
 	{

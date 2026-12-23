@@ -7,7 +7,8 @@ import { test as fixtureTest } from 'ghostwright/vitest';
 import { formatScreenSnapshot, formatTextSnapshot } from 'ghostwright/matchers';
 import {
 	type launchTerminal,
-	regionLocator,
+	settled,
+	textLocator,
 	textContains,
 	type RegionInspection,
 } from '../src/index.ts';
@@ -16,7 +17,14 @@ import type { Operation } from 'effection';
 
 declare const terminal: Awaited<ReturnType<typeof launchTerminal>>;
 const bounds = { column: 0, row: 0, width: 10, height: 1 };
-const recipe = regionLocator(bounds);
+const recipe = textLocator('ready');
+void terminal.mouse.click({ column: 1, row: 0, width: 3, height: 2 });
+void terminal.mouse.drag(bounds, recipe);
+void settled(bounds);
+// @ts-expect-error A rectangle requires both dimensions.
+terminal.mouse.click({ column: 1, row: 0, width: 3 });
+// @ts-expect-error Fixed coordinates are inspected with screen.region().
+terminal.screen.getBy(bounds);
 const match: RegionInspection = terminal.screen.getBy(recipe);
 const region: RegionInspection = terminal.screen.region(bounds);
 vitestExpect(terminal.screen.cell(0, 0)).toHaveStyle({ bold: true });
@@ -70,7 +78,7 @@ fixtureTest('in-process streams and formatter types', async ({ createTerminal })
 });
 
 const native: Operation<string> = withTerminal({ command: '/bin/sh' }, function* (ui) {
-	yield* ui.mouse.drag(recipe, recipe);
+	yield* ui.mouse.drag(recipe, bounds);
 	const cell: RegionInspection = ui.screen.cell(0, 0);
 	const area: RegionInspection = ui.screen.region(cell.bounds);
 	void area;

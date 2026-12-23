@@ -48,15 +48,15 @@ test('the terminal answers a cursor query on the same input as the keyboard', as
 	expect(await app.next()).toMatchObject({ type: 'keydown', key: 'Enter' });
 });
 
-test('mouse tracking reports both halves of a click at the same cell', async () => {
+test('TTY receives both halves of a click at the center of a rectangle', async () => {
 	await using terminal = await createTerminal();
-	const point = { column: 2, row: 1 };
-	const untracked = await terminal.mouse.click(point);
+	const bounds = { column: 1, row: 0, width: 3, height: 3 };
+	const untracked = await terminal.mouse.click(bounds);
 	expect(untracked.bytesWritten).toBe(0);
 
 	const app = terminal.run(rawInput, { manual: true });
 	await app.ready;
-	await terminal.mouse.click(point);
+	await terminal.mouse.click(bounds);
 
 	expect(await app.next()).toEqual({ type: 'mousedown', button: 'left', x: 2, y: 1 });
 	expect(await app.next()).toEqual({ type: 'mouseup', button: 'left', x: 2, y: 1 });

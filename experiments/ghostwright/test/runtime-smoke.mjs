@@ -29,8 +29,10 @@ test('query styled text, click it and replay the display after a resize', async 
 	const save = textLocator('Save', { style: { bold: true } });
 	const button = screen.getBy(save);
 	assert.ok(terminalMatchers.toContainText.call({}, button, 'Save').pass);
-	await mouse.click(save);
-	assert.equal(appIO.input.read().toString(), '\x1b[<0;2;1M\x1b[<0;2;1m');
+	for (const target of [save, button.bounds]) {
+		await mouse.click(target);
+		assert.equal(appIO.input.read().toString(), '\x1b[<0;2;1M\x1b[<0;2;1m');
+	}
 	await terminal.resize({ columns: 40, rows: 8 });
 	appIO.output.write('\rSaved');
 	assert.equal(screen.getByText('Saved').text(), 'Saved');

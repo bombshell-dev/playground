@@ -3,7 +3,7 @@ import { call, createContext, run, scoped, suspend } from 'effection';
 import {
 	captureProgram,
 	launchTerminal,
-	regionLocator,
+	defineScreenLocator,
 	textContains,
 	type ExecutionOperations,
 	type KeyboardMiddleware,
@@ -11,7 +11,9 @@ import {
 } from '../src/index.ts';
 import { composeOperation, withTerminal as withOperationTerminal } from '../src/effection/index.ts';
 
-const screen = regionLocator({ column: 0, row: 0, width: 80, height: 24 });
+const screen = defineScreenLocator('viewport', ({ viewport }) => [
+	{ column: 0, row: 0, width: viewport.columns, height: viewport.rows },
+]);
 const options = {
 	command: process.execPath,
 	args: [
