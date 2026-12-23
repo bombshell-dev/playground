@@ -35,7 +35,8 @@ const Event = struct {
 
 extern fn write_frame(data: [*]const u8, len: usize) bool;
 
-export fn render(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, input_bytes: [*]const u8, len: usize) c_int {
+// Ghostty's macOS signpost initialization looks up a public root function for dladdr.
+pub export fn render(argv: [*][*:0]u8, all_frames: bool, pointer: bool, scale: u32, input_bytes: [*]const u8, len: usize) c_int {
     run(argv, all_frames, pointer, scale, input_bytes[0..len]) catch |err| {
         std.debug.print("Ghostty replay failed: {s}\n", .{@errorName(err)});
         return 1;
