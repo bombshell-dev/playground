@@ -33,6 +33,65 @@ the same packaged host as Node and Bun.
 
 Import `ghostwright/vitest` or `ghostwright/jest` once in your setup file or test module. The Vitest adapter uses the snapshot helpers in Vitest 4.1.3 or newer. For Jest, install `jest-snapshot` alongside `@jest/globals` at your Jest version. Both adapters register these matchers on the runner's own `expect`.
 
+## Replay a capture in Vitest
+
+Use `terminalReport` to attach a downloadable HTML replay to the current test.
+For an interactive timeline in the Vitest 5 UI, install the optional browser
+dependencies alongside the Ghostwright preview. Match the UI and runner versions.
+
+```sh
+npm install -D vitest@5.0.5 @vitest/ui@5.0.5 vite@8.4.5 ghostty-web@0.4.0-next.42.gd38d376 @napi-rs/canvas@1.2.1
+```
+
+Enable the panel only for recording runs in `vitest.config.ts`.
+
+```ts
+import { defineConfig } from 'vitest/config';
+import { terminalPanel } from 'ghostwright/vitest/reporter';
+
+export default defineConfig(({ mode }) => ({
+	plugins: mode === 'record' ? [terminalPanel()] : [],
+}));
+```
+
+Pass the report options to `createEmulator` or `createTerminal`. Keep the
+assertions inside the capture so the replay includes the failed draw.
+
+```ts
+/// <reference types="vite/client" />
+import { expect, test } from 'vitest';
+import { createEmulator } from 'ghostwright';
+import { terminalReport } from 'ghostwright/vitest/reporter';
+
+test('replaces the status', async (context) => {
+	const report = terminalReport(context, { browser: import.meta.env.MODE === 'record' });
+	await using terminal = await createEmulator(report.options);
+
+	await report.attach(
+		terminal.capture(async ({ frame, write, screen }) => {
+			await frame(0, () => write('Waiting'));
+			await frame(100, () => write('\rReady\x1b[K'));
+			expect(screen.getText().trim()).toBe('Ready');
+		}),
+	);
+});
+```
+
+Run `vitest --ui --mode record`, select the test and choose **Open terminal trace**.
+The panel uses the default `/__vitest__/` route and Vitest 5's annotation markup.
+Use the HTML attachment if the panel is unavailable.
+
+- Normal runs retain failed captures. Browser mode and expected failures retain
+  passing captures too. Set `artifacts: { retention: 'on' }` for a static HTML
+  report of every test, or `'off'` to disable capture attachments.
+- The browser uses ghostty-web for the grid and canvas for Kitty RGB and RGBA
+  overlays. Pass `renderer: ghostty({ pixelRatio: 1 })` from the optional
+  `@ghostwright/ghostty` package to include native frames in the HTML and attach
+  the final PNG. The interactive player works without the native renderer.
+- **Keep reports private.** Browser mode attaches raw display output, including
+  erased text and echoed secrets. The panel reads these attachments through
+  Vitest. It serves no artifact directory.
+
 ## Region matchers
 
 | Matcher                        | Checks                                                |

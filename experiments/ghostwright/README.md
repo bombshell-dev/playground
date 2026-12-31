@@ -160,6 +160,7 @@ await writeFile('replay.html', await render(clip), { mode: 0o600 });
 
 Open `replay.html` offline to step through the recording. The viewer uses
 browser fonts. Screen assertions inspect Ghostty's cell grid.
+With Vitest, you can also [open a capture in the test report](docs/test-runners.md#replay-a-capture-in-vitest).
 
 **Keep artifacts private.** Traces can include input. Recording data can
 include echoed secrets and output erased before capture began.
