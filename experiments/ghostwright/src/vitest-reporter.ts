@@ -32,6 +32,24 @@ async function viewerScripts(): Promise<Map<string, string>> {
 	return files;
 }
 
+function injectViewer(
+	chunk: unknown,
+	response: { statusCode: number; getHeader(name: string): unknown },
+): unknown {
+	if (
+		response.statusCode !== 200 ||
+		!String(response.getHeader('Content-Type')).startsWith('text/html')
+	)
+		return chunk;
+	const tag = '<script type="module" src="/ghostwright-viewer/report.js"></script></head>';
+	if (typeof chunk === 'string') return chunk.replace('</head>', tag);
+	if (Buffer.isBuffer(chunk) || chunk instanceof Uint8Array) {
+		const html = Buffer.from(chunk).toString('utf8');
+		if (html.includes('</head>')) return Buffer.from(html.replace('</head>', tag), 'utf8');
+	}
+	return chunk;
+}
+
 // @vitest/ui 5 serves its own index outside Vite's transformIndexHtml.
 // Decorate only its authenticated HTML response. Vitest still owns the
 // token, test selection, reruns and delivery of all recording data.
@@ -41,10 +59,15 @@ export function terminalPanel(): Plugin {
 		name: 'ghostwright:terminal-panel',
 		configureServer(server) {
 			let scripts: ReturnType<typeof viewerScripts> | undefined;
+			const uiBase =
+				(server.config as { test?: { uiBase?: string } }).test?.uiBase ?? '/__vitest__/';
 			server.middlewares.use((request, response, next) => {
 				const path = request.url?.split('?')[0];
 				if (path?.startsWith('/ghostwright-viewer/')) {
-					scripts ??= viewerScripts();
+					scripts ??= viewerScripts().catch((error) => {
+						scripts = undefined;
+						throw error;
+					});
 					scripts.then((files) => {
 						const source = files.get(path.slice('/ghostwright-viewer/'.length));
 						if (!source) return next();
@@ -53,21 +76,13 @@ export function terminalPanel(): Plugin {
 					}, next);
 					return;
 				}
-				if (path === '/__vitest__/') {
-					const write = response.write.bind(response);
-					response.write = (chunk: unknown, ...args: []) => {
-						if (
-							typeof chunk === 'string' &&
-							response.statusCode === 200 &&
-							String(response.getHeader('Content-Type')).startsWith('text/html')
-						) {
-							chunk = chunk.replace(
-								'</head>',
-								'<script type="module" src="/ghostwright-viewer/report.js"></script></head>',
-							);
-						}
-						return write(chunk, ...args);
-					};
+				if (path === uiBase) {
+					const write = response.write.bind(response) as (...args: unknown[]) => boolean;
+					const end = response.end.bind(response) as (...args: unknown[]) => typeof response;
+					response.write = ((chunk: unknown, ...args: unknown[]) =>
+						write(injectViewer(chunk, response), ...args)) as typeof response.write;
+					response.end = ((chunk?: unknown, ...args: unknown[]) =>
+						end(injectViewer(chunk, response), ...args)) as typeof response.end;
 				}
 				next();
 			});

@@ -1,4 +1,5 @@
 // oxlint-disable bombshell-dev/exported-function-async -- Options are needed before opening the terminal.
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import type { TestContext } from 'vitest';
@@ -6,6 +7,18 @@ import type { Capture } from '../execution.ts';
 import type { EmulatorOptions } from '../types.ts';
 import { failedRecording, type Recording } from '../tracing/recording.ts';
 import { kittyLayers } from './kitty.ts';
+
+function defaultName(task: TestContext['task']): string {
+	const slug =
+		task.name
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, '-')
+			.replace(/^-|-$/g, '') || 'terminal';
+	const scope = task.id || task.fullName;
+	if (!scope) return slug;
+	const suffix = createHash('sha256').update(scope).digest('hex').slice(0, 8);
+	return `${slug.slice(0, 80)}-${suffix}`;
+}
 
 /** Capture settings shared by emulators and in-process terminals. */
 export interface TerminalReportOptions extends Pick<
@@ -26,13 +39,7 @@ export function terminalReport(
 } {
 	const frames = new WeakMap<Recording, Uint8Array>();
 	const options: Pick<EmulatorOptions, 'name' | 'artifacts' | 'renderer'> = {
-		name:
-			name ??
-			(task.name
-				.toLowerCase()
-				.replace(/[^a-z0-9]+/g, '-')
-				.replace(/^-|-$/g, '') ||
-				'terminal'),
+		name: name ?? defaultName(task),
 		artifacts: { retention: browser || task.fails ? 'on' : 'retain-on-failure', ...artifacts },
 	};
 	if (renderer) {
@@ -54,10 +61,14 @@ export function terminalReport(
 		}
 		const last = frames.get(recording);
 		if (last) await annotate('Native Ghostty frame', { body: last, contentType: 'image/png' });
-		await annotate('Ghostwright replay', {
-			body: await readFile(new URL('replay.html', pathToFileURL(directory + '/'))),
-			contentType: 'text/html',
-		});
+		let html: Buffer;
+		try {
+			html = await readFile(new URL('replay.html', pathToFileURL(directory + '/')));
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+			throw error;
+		}
+		await annotate('Ghostwright replay', { body: html, contentType: 'text/html' });
 	}
 
 	return {
@@ -78,7 +89,9 @@ export function terminalReport(
 				}
 				throw error;
 			}
-			if (clip.artifactPath) await attachFiles(clip.artifactPath, clip.recording);
+			if (clip.artifactPath) {
+				await attachFiles(clip.artifactPath, clip.recording).catch(console.error);
+			}
 			return clip;
 		},
 	};

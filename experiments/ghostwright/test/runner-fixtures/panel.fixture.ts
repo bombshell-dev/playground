@@ -17,6 +17,10 @@ it('adds the player only to successful Vitest UI responses and serves its browse
 						if (req.url?.startsWith('/ghostwright-viewer/')) return next();
 						res.statusCode = req.headers.cookie ? 200 : 403;
 						res.setHeader('Content-Type', 'text/html');
+						if (req.url?.includes('end=1')) {
+							res.end(Buffer.from('<html><head></head></html>'));
+							return;
+						}
 						res.write('<html><head></head></html>');
 						res.end();
 					});
@@ -37,11 +41,13 @@ it('adds the player only to successful Vitest UI responses and serves its browse
 		const options = { headers: { cookie: 'session=ok' } };
 		const other = await fetch(`${origin}/`, options);
 		const ui = await fetch(`${origin}/__vitest__/?file=demo`, options);
+		const uiEnd = await fetch(`${origin}/__vitest__/?end=1`, options);
 
 		expect(denied.status).toBe(403);
 		expect(await denied.text()).not.toContain('report.js');
 		expect(await other.text()).not.toContain('report.js');
 		expect(await ui.text()).toContain('/ghostwright-viewer/report.js');
+		expect(await uiEnd.text()).toContain('/ghostwright-viewer/report.js');
 		const script = await fetch(`${origin}/ghostwright-viewer/report.js`);
 		expect(script.headers.get('content-type')).toContain('javascript');
 		expect(await script.text()).toContain('Open terminal trace');

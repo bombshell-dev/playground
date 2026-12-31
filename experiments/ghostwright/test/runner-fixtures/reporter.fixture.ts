@@ -1,6 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createEmulator } from 'ghostwright';
 import { terminalReport } from 'ghostwright/vitest/reporter';
 
@@ -106,4 +106,63 @@ it('preserves the original assertion when Vitest cannot attach the replay', asyn
 
 	await expect(report.attach(capture)).rejects.toBe(assertion);
 	expect(diagnostic).toHaveBeenCalledWith(failure);
+});
+
+it('does not fail a passing test when Vitest cannot attach the replay', async ({ task }) => {
+	const failure = new TypeError('attachment unavailable');
+	const annotate = vi.fn().mockRejectedValue(failure);
+	const report = terminalReport({ task, annotate }, { browser: true, artifacts: { directory } });
+	await using terminal = await createEmulator(report.options);
+	using diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+	const clip = await report.attach(
+		terminal.capture(({ write }) => {
+			write('Ready');
+			return 42;
+		}),
+	);
+
+	expect(clip.value).toBe(42);
+	expect(diagnostic).toHaveBeenCalledWith(failure);
+});
+
+it('skips the missing HTML attachment when rendering a failed capture fails', async (test) => {
+	const renderer = vi.fn().mockRejectedValue(new TypeError('renderer offline'));
+	const report = terminalReport(test, {
+		browser: true,
+		renderer,
+		artifacts: { directory, retention: 'retain-on-failure' },
+	});
+	await using terminal = await createEmulator(report.options);
+	const assertion = new TypeError('expected Ready');
+	using diagnostic = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+	const capture = terminal.capture(({ write }) => {
+		write('Waiting');
+		throw assertion;
+	});
+
+	await expect(report.attach(capture)).rejects.toBe(assertion);
+	expect(test.task.annotations.map((note) => note.message)).toEqual(['Ghostwright terminal']);
+	expect(diagnostic).not.toHaveBeenCalled();
+});
+
+describe('default artifact names across suites', () => {
+	const names: string[] = [];
+
+	describe('suite a', () => {
+		it('renders', (test) => {
+			names.push(terminalReport(test).options.name!);
+		});
+	});
+
+	describe('suite b', () => {
+		it('renders', (test) => {
+			names.push(terminalReport(test).options.name!);
+			expect(names).toHaveLength(2);
+			expect(names[0]).not.toBe(names[1]);
+			expect(names[0]).toMatch(/^renders-[0-9a-f]{8}$/);
+			expect(names[1]).toMatch(/^renders-[0-9a-f]{8}$/);
+		});
+	});
 });
