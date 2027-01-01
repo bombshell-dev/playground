@@ -17,8 +17,9 @@ expect.extend({
 		return Snapshots.toMatchSnapshot.call(this, formatTextSnapshot(actual), hint);
 	},
 });
+// Vitest 4 and 5 have different defaulted generic parameters. Augment the shared surface.
 declare module 'vitest' {
-	interface Assertion<T> extends RunnerAssertions, SnapshotAssertions {}
+	interface Assertion extends RunnerAssertions, SnapshotAssertions {}
 }
 
 class TerminalFixtureCleanupError extends AggregateError {

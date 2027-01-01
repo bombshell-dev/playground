@@ -13,11 +13,13 @@
 			"ghostwright/jest": ["./src/jest.ts"],
 			"ghostwright/matchers": ["./src/runner-matchers.ts"],
 			"ghostwright/viewer": ["./src/viewer.ts"],
-			"ghostwright/vitest": ["./src/vitest.ts"]
+			"ghostwright/vitest": ["./src/vitest.ts"],
+			"ghostwright/vitest/reporter": ["./src/vitest-reporter.ts"]
 		}
 	},
 	"include": [
 		"src/**/*.ts",
+		"browser/**/*.ts",
 		"type-tests/**/*.ts",
 		"test/**/*.ts",
 		"examples/**/*.ts",
